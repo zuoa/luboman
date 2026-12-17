@@ -1185,8 +1185,8 @@ async def check_bili_account_login(request):
 async def start_biliup_login(request):
     data = await request.json()
     try:
-        # start_session 内同步调用 stream_gears.get_qrcode(阻塞网络请求),必须放
-        # 线程池,否则会卡死 aiohttp event loop 导致请求永不响应(前端 499)。
+        # start_session 内同步等待获取 B 站二维码(阻塞网络请求)，必须放线程池，
+        # 否则会阻塞 aiohttp event loop 导致请求超时(前端 499)。
         snapshot = await run_db(
             biliup_login_manager.start_session,
             data.get('bili_cookies_filepath'),

@@ -472,42 +472,100 @@ class LiveBase(object):
         （HYSDK UA + origin，与 wup 请求端一致）；其余平台用 fake_headers。"""
         return getattr(self, 'stream_headers', None) or self.fake_headers
 
-    def stream_gears_download(self, filepath):
-        """用 stream_gears（biliup 下载核心）录制 FLV 流，单文件模式录到下播。
+    def http_flv_download(self, filepath):
+        """纯 Python HTTP 流式录制 FLV，单文件模式录到下播或手动停止。
 
-        stream_gears 自写 {prefix}.flv.part 并 rename 成 {prefix}.flv，最终落盘路径
-        == get_filepath() 的返回，与 DB 记录一致。time/size 均不设 → 不切片单文件。
-
-        网络失败/非 2xx 会抛 pyo3 PanicException（MRO: PanicException→BaseException，
-        不继承 Exception），用 except BaseException 兜住返回 False，交由 record_func 重试。
+        写入 ``{filepath}.part``，拿到有效 FLV 数据并结束时原子改名为 ``{filepath}``，
+        与 DB 记录及原 ``stream_gears_download`` 契约完全一致，不依赖 ``stream_gears``。
         """
-        import stream_gears
+        headers = {
+            k: v for k, v in self._record_headers().items()
+            if k.lower() != 'accept-encoding'
+        }
+        # 显式 identity，避免 requests 默认带 gzip/deflate 干扰二进制 FLV 字节流
+        headers['Accept-Encoding'] = 'identity'
 
-        # file_name 前缀：get_filepath() 已 strftime，结果为纯字面串（无 %），
-        # chrono 原样保留；扩展名 .flv 由 stream_gears(Rust) 追加。
-        suffix_dot = '.' + self.suffix
-        file_name_prefix = filepath[:-len(suffix_dot)] if filepath.endswith(suffix_dot) else filepath
+        proxy = config.get('stream_gears_proxy') or None
+        proxies = {'http': proxy, 'https': proxy} if proxy else None
 
-        # time/size 均不设 → 整场录制为单文件（录到下播）
-        segment = stream_gears.PySegment()
-
-        # header_map：录制专用头（虎牙 wup 模式为 HYSDK UA + origin），去掉
-        # accept-encoding（FLV 二进制流不需要，避免 reqwest 解压干扰原始字节流）
-        headers = {k: v for k, v in self._record_headers().items()
-                   if k.lower() != 'accept-encoding'}
+        part_path = f'{filepath}.part'
+        bytes_written = 0
+        header_checked = self.suffix != 'flv'
+        magic_buf = bytearray()
+        part_file = None
 
         try:
-            stream_gears.download(
-                self.raw_stream_url, headers, file_name_prefix, segment,
-                proxy=config.get('stream_gears_proxy') or None,
-            )
-            return True
-        except BaseException as e:  # 兜 pyo3 PanicException
-            logger.error(f'{self.log_prefix} | stream_gears 下载失败: {e}')
+            with requests.get(
+                self.raw_stream_url,
+                headers=headers,
+                stream=True,
+                timeout=(15, 20),
+                proxies=proxies,
+            ) as resp:
+                resp.raise_for_status()
+                for chunk in resp.iter_content(chunk_size=65536):
+                    if self._stop_event.is_set():
+                        break
+                    if not chunk:
+                        continue
+
+                    if not header_checked:
+                        magic_buf.extend(chunk)
+                        if len(magic_buf) < 3:
+                            continue
+                        if not bytes(magic_buf[:3]) == b'FLV':
+                            logger.error(
+                                f'{self.log_prefix} | HTTP FLV 响应头校验失败(非 FLV 流): '
+                                f'{bytes(magic_buf[:16])!r}'
+                            )
+                            return False
+                        header_checked = True
+                        part_file = open(part_path, 'wb')
+                        part_file.write(magic_buf)
+                        bytes_written += len(magic_buf)
+                        magic_buf.clear()
+                    else:
+                        if part_file is None:
+                            part_file = open(part_path, 'wb')
+                        part_file.write(chunk)
+                        bytes_written += len(chunk)
+
+                    if self._stop_event.is_set():
+                        break
+        except Exception as e:
+            if bytes_written > 0:
+                logger.warning(
+                    f'{self.log_prefix} | HTTP FLV 流中断(已写入 {bytes_written} 字节)，保留已录片段: {e}'
+                )
+            else:
+                logger.error(f'{self.log_prefix} | HTTP FLV 下载失败: {e}')
+                return False
+        finally:
+            if part_file is not None:
+                try:
+                    part_file.flush()
+                    part_file.close()
+                except OSError:
+                    pass
+
+        if bytes_written == 0:
+            try:
+                if os.path.exists(part_path):
+                    os.remove(part_path)
+            except OSError:
+                pass
+            logger.error(f'{self.log_prefix} | HTTP FLV 下载结束但未收到有效流数据')
             return False
 
+        rename(filepath)
+        return True
+
+    def stream_gears_download(self, filepath):
+        """兼容方法名：现已由纯 Python ``http_flv_download`` 实现。"""
+        return self.http_flv_download(filepath)
+
     def _use_stream_gears(self):
-        """是否用 stream_gears 录制：仅虎牙 + FLV 直链（非 m3u8）。
+        """是否使用内置 HTTP FLV 流式直录：仅虎牙 + FLV 直链（非 m3u8）。
 
         可由 GlobalConfig.huya_use_stream_gears 关闭以回退 ffmpeg。
         """

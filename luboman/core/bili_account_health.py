@@ -8,12 +8,12 @@ plugins/bilibili.py 的 do_login 与 core/upload.py 的 login_by_cookies 用的�
 import json
 import logging
 import os
-import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 
 import requests
 
+from luboman.core.bili_credential import renew_cookie_file
 from luboman.database.db import DB
 
 logger = logging.getLogger('luboman')
@@ -239,37 +239,16 @@ _resolve_cookie_str = resolve_cookie_str
 
 
 def renew_account(account):
-    """对单个账号调用 ``biliup -u <cookie> renew`` 刷新 token。
+    """对单个账号用纯 Python 调 B 站 OAuth 刷新接口更新 cookies.json。
 
-    renew 不需要 TTY(纯读写 cookie 文件 + 网络请求),用 subprocess 调用是安全的。
+    不依赖外部 biliup 二进制，按 biliup-rs 同格式原子写回 cookie 文件。
     返回 (是否成功, 消息)。
     """
-    from luboman.config import config
-
     cookie_path = account.get('bili_cookies_filepath')
     if not cookie_path or not os.path.isfile(cookie_path):
         return False, '未配置有效的 cookie 文件,需重新扫码登录'
 
-    biliup_path = config.get('biliup_path', 'biliup')
-    try:
-        proc = subprocess.run(
-            [biliup_path, '-u', cookie_path, 'renew'],
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-    except FileNotFoundError:
-        return False, f'未找到 biliup 命令: {biliup_path}'
-    except subprocess.TimeoutExpired:
-        return False, 'biliup renew 执行超时'
-    except Exception as exc:
-        return False, f'调用 biliup renew 失败: {exc}'
-
-    if proc.returncode != 0:
-        tail = ((proc.stdout or '') + (proc.stderr or ''))[-200:].strip()
-        return False, f'biliup renew 退出码 {proc.returncode}: {tail}'
-
-    return True, 'ok'
+    return renew_cookie_file(cookie_path)
 
 
 def renew_and_recheck(invalid_accounts):

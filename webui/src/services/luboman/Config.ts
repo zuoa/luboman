@@ -51,3 +51,46 @@ export async function refreshDouyuCookie(options?: { [key: string]: any }) {
     ...(options || {}),
   });
 }
+
+/** 启动斗鱼扫码登录会话（服务端取二维码，成功后自动写回 Cookie、LTP0 与 dy_did） */
+export async function startDouyuLogin(options?: { [key: string]: any }) {
+  return request<API.DouyuLoginSession>(
+    REQUEST_HOST + '/v1/DouyuAccount/login/start',
+    {
+      method: 'POST',
+      data: {},
+      timeout: 45000,
+      ...(options || {}),
+    },
+  );
+}
+
+/** 获取斗鱼扫码登录会话状态 */
+export async function getDouyuLoginStatus(
+  body: { session_id: string; since?: number },
+  options?: { [key: string]: any },
+) {
+  return request<API.DouyuLoginSession>(
+    REQUEST_HOST + '/v1/DouyuAccount/login/status',
+    {
+      method: 'POST',
+      data: body,
+      ...(options || {}),
+    },
+  );
+}
+
+/** 停止斗鱼扫码登录会话 */
+export async function stopDouyuLogin(
+  body: { session_id: string },
+  options?: { [key: string]: any },
+) {
+  return request<API.DouyuLoginSession>(
+    REQUEST_HOST + '/v1/DouyuAccount/login/stop',
+    {
+      method: 'POST',
+      data: body,
+      ...(options || {}),
+    },
+  );
+}

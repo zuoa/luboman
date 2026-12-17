@@ -23,6 +23,7 @@ from luboman.core.async_upload import (
 from luboman.core.dance_clip import clip_scheduler, ensure_douyin_clip, CLIP_SERIES_CODE_PREFIX
 from luboman.core.biliup_login import biliup_login_manager
 from luboman.core.douyin_login import douyin_login_manager
+from luboman.core.douyu_login import douyu_login_manager
 from luboman.core.quark_login import quark_login_manager
 from luboman.core.runtime import (
     collect_runtime_stats,
@@ -1360,6 +1361,40 @@ async def stop_quark_login(request):
     data = await request.json()
     try:
         return success(quark_login_manager.stop_session(data.get('session_id')))
+    except Exception as e:
+        logger.error(e)
+        return error(1, str(e))
+
+
+@routes.post("/v1/DouyuAccount/login/start")
+async def start_douyu_login(request):
+    try:
+        # start_session 内同步等二维码就绪（阻塞网络请求），必须放线程池
+        snapshot = await run_db(douyu_login_manager.start_session)
+        return success(snapshot)
+    except Exception as e:
+        logger.error(e)
+        return error(1, str(e))
+
+
+@routes.post("/v1/DouyuAccount/login/status")
+async def get_douyu_login_status(request):
+    data = await request.json()
+    try:
+        return success(douyu_login_manager.snapshot(
+            data.get('session_id'),
+            since=_as_int(data.get('since')),
+        ))
+    except Exception as e:
+        logger.error(e)
+        return error(1, str(e))
+
+
+@routes.post("/v1/DouyuAccount/login/stop")
+async def stop_douyu_login(request):
+    data = await request.json()
+    try:
+        return success(douyu_login_manager.stop_session(data.get('session_id')))
     except Exception as e:
         logger.error(e)
         return error(1, str(e))

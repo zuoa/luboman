@@ -250,6 +250,19 @@ declare namespace API {
     updated_at: number;
   }
 
+  /** 斗鱼扫码登录会话（二维码是 URL，前端用 QRCode 渲染） */
+  interface DouyuLoginSession {
+    session_id: string;
+    status: BiliupLoginStatus | 'scanned' | string;
+    /** 斗鱼扫码落地页 URL，status=waiting/scanned 时有值 */
+    qrcode_url?: string | null;
+    account_id?: string | null;
+    has_ltp0?: boolean;
+    error_message?: string | null;
+    created_at: number;
+    updated_at: number;
+  }
+
   /** 抖音投稿模板（DouyinUploadTemplate） */
   interface DouyinUploadTemplateInfo {
     id?: number;

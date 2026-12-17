@@ -45,8 +45,12 @@ class LiveBase(object):
         # 秒断判定阈值(秒)：单次录制时长小于此值视为流被对端秒断，
         # 删除该小文件并转入失败重试，避免 record_func 成功分支立刻秒级重启。
         self.min_record_seconds = 10
-        self.event_manager = self.create_event_manager()
-        self.record_thread = self.start_record_thread()
+        # 惰性初始化：仅在同步模式 start()/send_event() 时创建 EventManager，
+        # 仅在真正开播 _start_record() 时拉起录制线程，避免空闲房间与探测请求空占 OS 线程。
+        self._stop_event = threading.Event()
+        self._record_lock = threading.Lock()
+        self.event_manager = None
+        self.record_thread = None
         self._status_task = None
 
         self.default_ffmpeg_options = {
@@ -67,14 +71,12 @@ class LiveBase(object):
     def __del__(self):
         logger.warning(f'{self.log_prefix} | 销毁')
         try:
-            # Clean up any remaining resources
+            if hasattr(self, '_stop_event'):
+                self._stop_event.set()
             if hasattr(self, 'record_thread') and self.record_thread and self.record_thread.is_alive():
                 self._active = False
-                self.record_thread.join(timeout=5)
-
-            # Force garbage collection
-            gc.collect()
-        except:
+                self.record_thread.join(timeout=2)
+        except Exception:
             pass
 
     @property
@@ -161,6 +163,8 @@ class LiveBase(object):
     def start(self):
         logger.info(f'{self.log_prefix} : 开启直播间')
         logger.info(self.room_data)
+        if self.event_manager is None:
+            self.event_manager = self.create_event_manager()
         if self._status_task and not self._status_task.done():
             logger.warning(f'{self.log_prefix} :  状态检查任务已存在，跳过重复启动')
             return
@@ -169,47 +173,37 @@ class LiveBase(object):
     def stop(self):
         logger.warning(f'{self.log_prefix} :  停止直播间')
         self._active = False
-        
+        if hasattr(self, '_stop_event'):
+            self._stop_event.set()
+
         try:
             if self._status_task and not self._status_task.done():
                 self._status_task.cancel()
                 self._status_task = None
-            # 首先停止事件管理器，防止新事件产生
             if hasattr(self, 'event_manager') and self.event_manager:
                 logger.debug(f'{self.log_prefix} :  停止事件管理器...')
                 self.event_manager.stop()
-            
-            # 等待录制线程结束，设置超时
+                self.event_manager = None
+
             if hasattr(self, 'record_thread') and self.record_thread and self.record_thread.is_alive():
                 logger.debug(f'{self.log_prefix} :  等待录制线程结束...')
-                self.record_thread.join(timeout=10)  # 10秒超时
+                self.record_thread.join(timeout=10)
                 if self.record_thread.is_alive():
                     logger.warning(f'{self.log_prefix} :  录制线程未能在10秒内结束，可能存在死锁')
-                    # 强制清理线程引用，让垃圾回收器处理
                     self.record_thread = None
                 else:
                     logger.debug(f'{self.log_prefix} :  录制线程已正常结束')
-            
-            # 清理所有可能的循环引用
+
             if hasattr(self, 'room_data'):
                 self.room_data.clear()
-            
-            # 清理HTTP会话相关资源
             if hasattr(self, 'fake_headers'):
                 self.fake_headers.clear()
-            
-            # 清理流地址
             self.raw_stream_url = None
-            
-            # 强制垃圾回收
-            import gc
-            gc.collect()
-            
+
             logger.info(f'{self.log_prefix} :  直播间已停止，资源已清理')
-            
+
         except Exception as e:
             logger.error(f'{self.log_prefix} :  停止直播间时发生错误: {e}')
-            # 即使发生错误也要确保基本的清理
             self._active = False
             if hasattr(self, 'record_thread'):
                 self.record_thread = None
@@ -218,7 +212,7 @@ class LiveBase(object):
         logger.warning(f'{self.log_prefix} : 直播间已停止')
 
     def start_record_thread(self):
-        record_thread = threading.Thread(target=self.record_func)
+        record_thread = threading.Thread(target=self.record_func, daemon=True)
         record_thread.start()
         return record_thread
 
@@ -243,7 +237,7 @@ class LiveBase(object):
                 if not logged_waiting:
                     logger.debug(f'{self.log_prefix} :  录制线程等待中: is_recording={self.is_recording}, is_living={self.is_living}')
                     logged_waiting = True
-                time.sleep(3)
+                self._stop_event.wait(3)
                 continue
 
             logged_waiting = False
@@ -291,7 +285,7 @@ class LiveBase(object):
                             DB.complete_record_file(_rid, recording_context)
                         except Exception:
                             pass
-                    time.sleep(_backoff)
+                    self._stop_event.wait(_backoff)
                     continue
 
             if ret:
@@ -329,7 +323,7 @@ class LiveBase(object):
                 try:
                     ## 录像最后一个时间减去第一个起始时间大于24小时
                     first_file = record_file_list[0]
-                    if (recording_context["end_time"] - first_file["begin_time"]).seconds > 86400:
+                    if (recording_context["end_time"] - first_file["begin_time"]).total_seconds() > 86400:
                         self.send_event(Event(EventType.EVENT_RECORD_COMPLETED, (record_file_list,)))
                         record_file_list = []
                 except Exception as ex:
@@ -347,7 +341,7 @@ class LiveBase(object):
                 if retry_count < 3:
                     retry_count += 1
                     logger.info(f'{self.log_prefix} :  获取流失败：重试次数 {retry_count} / 3，等待 3 秒')
-                    time.sleep(3)
+                    self._stop_event.wait(3)
                     continue
 
                 if delay:
@@ -358,12 +352,12 @@ class LiveBase(object):
                     else:
                         if delay < 60:
                             logger.info(f'{self.log_prefix} :  下播延迟检测，将在 {delay} 秒后检测开播状态')
-                            time.sleep(delay)
+                            self._stop_event.wait(delay)
                         else:
                             if retry_count_delay == 1:
                                 # 只有第一次显示
                                 logger.info(f'{self.log_prefix} :  下播延迟检测，每隔 60 秒检测开播状态，共检测 {delay_all_retry_count} 次')
-                            time.sleep(60)
+                            self._stop_event.wait(60)
                         continue
                 else:
                     is_offline = True
@@ -419,17 +413,6 @@ class LiveBase(object):
         except Exception as e:
             logger.error(f'{self.log_prefix} :  录制过程出错: {e}')
             return False, None
-
-    def raw_download(self, filepath):
-        try:
-            with requests.get(self.raw_stream_url, stream=True, headers=self.fake_headers, timeout=60) as resp:
-                resp.raise_for_status()  # Raise an exception for bad status codes
-                with open(filepath + ".part", "wb") as f:
-                    for chunk in resp.iter_content(chunk_size=1024):
-                        if chunk:
-                            f.write(chunk)
-        except requests.exceptions.RequestException as e:
-            logger.error(f"{self.log_prefix} | Raw download failed: {e}")
 
     def ffmpeg_download(self, filepath):
         ffmpeg_path = config.get('ffmpeg_path', 'ffmpeg')
@@ -590,6 +573,8 @@ class LiveBase(object):
                         new_args.append(arg)
                 event.args = tuple(new_args)
 
+        if self.event_manager is None:
+            self.event_manager = self.create_event_manager()
         self.event_manager.send(event)
 
     def create_event_manager(self):
@@ -819,6 +804,9 @@ class LiveBase(object):
     def _start_record(self):
         logger.info(f'{self.log_prefix} :  设置录制状态为True')
         self.is_recording = True
+        with self._record_lock:
+            if self._active and (self.record_thread is None or not self.record_thread.is_alive()):
+                self.record_thread = self.start_record_thread()
         logger.debug(f'{self.log_prefix} :  录制状态已设置: is_recording={self.is_recording}')
 
     # @BaseNotifier.live_notify("{room_name} 开始上传网盘", "")

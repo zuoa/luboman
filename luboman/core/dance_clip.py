@@ -289,15 +289,25 @@ def load_detect_params(overrides: Optional[Dict[str, Any]] = None) -> Dict[str, 
 _SIM_PANEL_SIZE = (64, 64)  # 栏内容相似度比较前的统一缩放尺寸
 
 
+def _normalize_panel(panel):
+    """零均值单位范数化（展平为 float64 向量），零方差返回 None。"""
+    import numpy as np
+    v = panel.astype(np.float64).ravel()
+    v -= v.mean()
+    norm = float(np.linalg.norm(v))
+    if norm <= 0.0:
+        return None
+    v /= norm
+    return v
+
+
 def _ncc(a, b) -> float:
     """归一化互相关系数（[-1, 1]，1 为完全一致）。"""
-    import numpy as np
-    a = a.astype(np.float64).ravel()
-    b = b.astype(np.float64).ravel()
-    a = a - a.mean()
-    b = b - b.mean()
-    denom = np.linalg.norm(a) * np.linalg.norm(b)
-    return float((a @ b) / denom) if denom > 0 else 0.0
+    va = _normalize_panel(a)
+    vb = _normalize_panel(b)
+    if va is None or vb is None:
+        return 0.0
+    return float(va @ vb)
 
 
 def _panel_similarities(gray, x1: int, x2: int) -> Optional[List[float]]:
@@ -309,19 +319,28 @@ def _panel_similarities(gray, x1: int, x2: int) -> Optional[List[float]]:
     import cv2
 
     height, width = gray.shape
-    panels = []
+    my = max(1, int(height * 0.04))
+    y_hi = height - my
+    normed = []
+    normed_flip = []
     for lo, hi in ((0, x1), (x1, x2), (x2, width)):
         # 各向内缩一点，避免分界线本身与贴边元素干扰
         mx = max(1, int((hi - lo) * 0.04))
-        my = max(1, int(height * 0.04))
-        panel = gray[my:height - my, lo + mx:hi - mx]
+        panel = gray[my:y_hi, lo + mx:hi - mx]
         if panel.size == 0:
             return None
-        panels.append(cv2.resize(panel, _SIM_PANEL_SIZE, interpolation=cv2.INTER_AREA))
+        resized = cv2.resize(panel, _SIM_PANEL_SIZE, interpolation=cv2.INTER_AREA)
+        vec = _normalize_panel(resized)
+        normed.append(vec)
+        normed_flip.append(_normalize_panel(resized[:, ::-1]) if vec is not None else None)
+
     sims = []
     for i, j in ((0, 1), (1, 2), (0, 2)):
-        a, b = panels[i], panels[j]
-        sims.append(max(_ncc(a, b), _ncc(a, cv2.flip(b, 1))))
+        va, vb = normed[i], normed[j]
+        if va is None or vb is None:
+            sims.append(0.0)
+        else:
+            sims.append(max(float(va @ vb), float(va @ normed_flip[j])))
     return sims
 
 
@@ -351,18 +370,19 @@ def _analyze_frame(frame, params) -> Optional[Tuple[float, float]]:
     kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(3, height // 32)))
     edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, kernel)
 
-    proj = edges.sum(axis=0).astype(np.float64)
-    max_proj = proj.max()
+    # edges 为 {0, 255} 二值图，列和 / 255 即边缘行覆盖数，避免重复全帧求和与布尔数组分配
+    row_counts = edges.sum(axis=0, dtype=np.int64) // 255
+    max_proj = float(row_counts.max())
     if max_proj <= 0:
         return None
 
     # 候选列：投影强度达标 且 列内边缘行覆盖率达标（竖线需纵向贯通）
-    min_rows = params['dance_clip_line_height_ratio'] * height
-    row_counts = (edges > 0).sum(axis=0)
-    candidates = np.where(
-        (proj >= params['dance_clip_line_strength_ratio'] * max_proj) &
-        (row_counts >= min_rows)
-    )[0]
+    min_rows = max(
+        params['dance_clip_line_height_ratio'] * height,
+        params['dance_clip_line_strength_ratio'] * max_proj,
+    )
+    candidates = np.where(row_counts >= min_rows)[0]
+    proj = row_counts
     if len(candidates) < 2:
         return None
 
@@ -465,23 +485,81 @@ def _samples_to_intervals(hits: List[Tuple[float, Optional[Tuple[float, float]]]
     return [(s, e) for s, e in final]
 
 
+def _fast_median(values: List[float]) -> float:
+    values.sort()
+    n = len(values)
+    mid = n >> 1
+    if n & 1:
+        return values[mid]
+    return (values[mid - 1] + values[mid]) * 0.5
+
+
 def _aggregate_interval_lines(
     hits: List[Tuple[float, Optional[Tuple[float, float]]]],
     intervals: List[Tuple[float, float]],
 ) -> List[Optional[Tuple[float, float]]]:
     """按区间聚合采样线位（x1r/x2r 各取中位数），返回与 intervals 对齐的线位列表。
 
-    区间内无有效线位样本（理论上不会发生——区间由命中样本构成）时返回 None，
-    下游转码回退画面中 1/3。
+    常规单调递增场景采用单遍双指针扫描 O(|hits| + |intervals|)，非单调输入自动退化到排序后二分。
     """
-    import statistics
+    import bisect
 
-    result: List[Optional[Tuple[float, float]]] = []
+    if not intervals:
+        return []
+    if not hits:
+        return [None] * len(intervals)
+
+    # 检测单调递增且区间有序不重叠的 99% 热路径，单遍扫描零冗余列表分配
+    hits_monotonic = True
+    prev_t = hits[0][0]
+    for t, _ in hits:
+        if t < prev_t:
+            hits_monotonic = False
+            break
+        prev_t = t
+
+    intervals_disjoint = all(
+        intervals[i][1] <= intervals[i + 1][0] for i in range(len(intervals) - 1)
+    )
+
+    if hits_monotonic and intervals_disjoint:
+        result: List[Optional[Tuple[float, float]]] = []
+        idx = 0
+        n = len(hits)
+        for start, end in intervals:
+            while idx < n and hits[idx][0] < start:
+                idx += 1
+            xs1: List[float] = []
+            xs2: List[float] = []
+            j = idx
+            while j < n and hits[j][0] <= end:
+                lines = hits[j][1]
+                if lines is not None:
+                    xs1.append(lines[0])
+                    xs2.append(lines[1])
+                j += 1
+            # 允许相邻区间端点相等（end == next_start）时保留边界点
+            idx = j - 1 if j > idx and hits[j - 1][0] == end else j
+            if xs1:
+                result.append((_fast_median(xs1), _fast_median(xs2)))
+            else:
+                result.append(None)
+        return result
+
+    valid = sorted(((t, lines) for t, lines in hits if lines), key=lambda item: item[0])
+    if not valid:
+        return [None] * len(intervals)
+
+    times = [item[0] for item in valid]
+    xs1_all = [item[1][0] for item in valid]
+    xs2_all = [item[1][1] for item in valid]
+
+    result = []
     for start, end in intervals:
-        xs1 = [lines[0] for t, lines in hits if lines and start <= t <= end]
-        xs2 = [lines[1] for t, lines in hits if lines and start <= t <= end]
-        if xs1 and xs2:
-            result.append((statistics.median(xs1), statistics.median(xs2)))
+        lo = bisect.bisect_left(times, start)
+        hi = bisect.bisect_right(times, end)
+        if lo < hi:
+            result.append((_fast_median(xs1_all[lo:hi]), _fast_median(xs2_all[lo:hi])))
         else:
             result.append(None)
     return result

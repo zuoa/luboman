@@ -1,4 +1,5 @@
 import asyncio
+from collections import OrderedDict
 import json
 import logging
 import time
@@ -51,13 +52,14 @@ class AsyncNetworkManager:
             'concurrent_requests': 0
         }
         
-        # 请求缓存 (简单的LRU缓存)
-        self.cache: Dict[str, Tuple[Any, float]] = {}
+        # 请求缓存 (O(1) OrderedDict LRU 缓存，按精确键避免哈希碰撞)
+        self.cache: OrderedDict[Tuple[str, str, Tuple[Tuple[str, str], ...]], Tuple[Any, float]] = OrderedDict()
         self.cache_ttl = 30.0  # 缓存30秒
         self.max_cache_size = 1000
         self.max_cache_payload_size = 512 * 1024
         self.max_response_payload_size = 20 * 1024 * 1024
-        
+
+        self._aiohttp = None
         self._closed = False
     
     async def __aenter__(self):
@@ -75,6 +77,7 @@ class AsyncNetworkManager:
             return
 
         import aiohttp
+        self._aiohttp = aiohttp
         
         # 配置连接器
         connector = aiohttp.TCPConnector(
@@ -122,10 +125,10 @@ class AsyncNetworkManager:
         
         logger.info("异步网络管理器已关闭")
     
-    def _get_cache_key(self, request: NetworkRequest) -> str:
-        """生成缓存键"""
-        headers = tuple(sorted((request.headers or {}).items()))
-        return f"{request.method}:{request.url}:{hash(headers)}"
+    def _get_cache_key(self, request: NetworkRequest) -> Tuple[str, str, Tuple[Tuple[str, str], ...]]:
+        """生成确定性精确缓存键（避免 hash() 碰撞导致跨头/跨用户缓存污染）。"""
+        headers = tuple(sorted(request.headers.items())) if request.headers else ()
+        return (request.method, request.url, headers)
 
     def _is_cacheable(self, request: NetworkRequest, data: Optional[Any] = None) -> bool:
         """判断请求/响应是否适合放入内存缓存。"""
@@ -142,32 +145,31 @@ class AsyncNetworkManager:
             return False
 
         return True
-    
-    def _check_cache(self, cache_key: str) -> Optional[Any]:
-        """检查缓存"""
-        if cache_key in self.cache:
-            data, timestamp = self.cache[cache_key]
-            if time.time() - timestamp < self.cache_ttl:
-                return data
-            else:
-                # 过期，删除
-                del self.cache[cache_key]
+
+    def _check_cache(self, cache_key) -> Optional[Any]:
+        """O(1) 检查并刷新 LRU 缓存。"""
+        entry = self.cache.get(cache_key)
+        if entry is None:
+            return None
+        data, timestamp = entry
+        if time.monotonic() - timestamp < self.cache_ttl:
+            self.cache.move_to_end(cache_key)
+            return data
+        del self.cache[cache_key]
         return None
-    
-    def _set_cache(self, cache_key: str, data: Any):
-        """设置缓存"""
+
+    def _set_cache(self, cache_key, data: Any):
+        """O(1) 写入 LRU 缓存并在超容量时淘汰最久未使用条目。"""
         if isinstance(data, (bytes, bytearray, str)) and len(data) > self.max_cache_payload_size:
             return
 
-        # 简单的LRU：如果缓存满了，删除一些旧条目
-        if len(self.cache) >= self.max_cache_size:
-            # 删除最旧的20%
-            items = list(self.cache.items())
-            items.sort(key=lambda x: x[1][1])  # 按时间戳排序
-            for i in range(len(items) // 5):  # 删除20%
-                del self.cache[items[i][0]]
-        
-        self.cache[cache_key] = (data, time.time())
+        now = time.monotonic()
+        if cache_key in self.cache:
+            self.cache.move_to_end(cache_key)
+        self.cache[cache_key] = (data, now)
+
+        while len(self.cache) > self.max_cache_size:
+            self.cache.popitem(last=False)
 
     async def _read_limited_response_bytes(self, response) -> bytes:
         content_length = response.headers.get('Content-Length')
@@ -217,18 +219,20 @@ class AsyncNetworkManager:
         if not self.session or self.session.closed:
             await self.start()
         
-        # 检查缓存
-        cache_key = self._get_cache_key(request)
-        cached_data = self._check_cache(cache_key)
-        if cached_data is not None and self._is_cacheable(request):
-            return NetworkResponse(
-                success=True,
-                status_code=200,
-                data=cached_data,
-                response_time=0.001,  # 缓存响应时间
-                room_id=request.room_id,
-                request_type=request.request_type
-            )
+        # 仅对可缓存请求构造键并查缓存
+        cacheable = self._is_cacheable(request)
+        cache_key = self._get_cache_key(request) if cacheable else None
+        if cacheable:
+            cached_data = self._check_cache(cache_key)
+            if cached_data is not None:
+                return NetworkResponse(
+                    success=True,
+                    status_code=200,
+                    data=cached_data,
+                    response_time=0.001,  # 缓存响应时间
+                    room_id=request.room_id,
+                    request_type=request.request_type
+                )
         
         start_time = time.time()
         counted_concurrency = False
@@ -238,7 +242,10 @@ class AsyncNetworkManager:
                 self.stats['concurrent_requests'] += 1
                 counted_concurrency = True
 
-                import aiohttp
+                aiohttp = self._aiohttp
+                if aiohttp is None:
+                    import aiohttp as _aiohttp
+                    self._aiohttp = aiohttp = _aiohttp
                 
                 # 准备请求参数
                 kwargs = {
@@ -473,72 +480,3 @@ class AsyncNetworkManager:
 
 # 全局异步网络管理器实例
 async_network_manager = AsyncNetworkManager(max_concurrent=150, max_per_host=30)
-
-
-# 高级批量操作
-class NetworkBatchProcessor:
-    """网络批量处理器 - 提供更高级的批量操作功能"""
-    
-    def __init__(self, network_manager: AsyncNetworkManager):
-        self.network_manager = network_manager
-    
-    async def smart_batch_process(self, requests: List[NetworkRequest], 
-                                batch_size: int = 50, 
-                                delay_between_batches: float = 0.1) -> List[NetworkResponse]:
-        """智能批量处理 - 分批执行以避免过载"""
-        all_responses = []
-        
-        for i in range(0, len(requests), batch_size):
-            batch = requests[i:i + batch_size]
-            batch_responses = await self.network_manager.batch_requests(batch)
-            all_responses.extend(batch_responses)
-            
-            # 批次间延迟
-            if i + batch_size < len(requests):
-                await asyncio.sleep(delay_between_batches)
-        
-        return all_responses
-    
-    async def retry_failed_requests(self, failed_responses: List[NetworkResponse], 
-                                  original_requests: List[NetworkRequest],
-                                  max_retries: int = 3) -> List[NetworkResponse]:
-        """重试失败的请求"""
-        retry_requests = []
-        retry_indices = []
-        
-        for i, response in enumerate(failed_responses):
-            if not response.success and i < len(original_requests):
-                retry_requests.append(original_requests[i])
-                retry_indices.append(i)
-        
-        if not retry_requests:
-            return failed_responses
-        
-        logger.info(f"重试 {len(retry_requests)} 个失败的请求")
-        
-        for attempt in range(max_retries):
-            if not retry_requests:
-                break
-            
-            # 指数退避
-            if attempt > 0:
-                await asyncio.sleep(2 ** attempt)
-            
-            retry_responses = await self.network_manager.batch_requests(retry_requests)
-            
-            # 更新原始响应并准备下一轮重试
-            new_retry_requests = []
-            new_retry_indices = []
-            
-            for j, retry_response in enumerate(retry_responses):
-                original_index = retry_indices[j]
-                if retry_response.success:
-                    failed_responses[original_index] = retry_response
-                else:
-                    new_retry_requests.append(retry_requests[j])
-                    new_retry_indices.append(original_index)
-            
-            retry_requests = new_retry_requests
-            retry_indices = new_retry_indices
-        
-        return failed_responses

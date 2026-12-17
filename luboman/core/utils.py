@@ -1,10 +1,16 @@
+import functools
 import logging
 import os
 import re
 import shutil
+import threading
 import time
 
 logger = logging.getLogger('luboman')
+
+_DEFAULT_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_IS_DOCKER = os.path.exists('/.dockerenv')
+_CREATED_DIRS: set = set()
 
 
 def match1(text, *patterns):
@@ -53,35 +59,41 @@ def format_live_prop_text(formatted_str: str, room_data):
     return prop_text
 
 
+@functools.lru_cache(maxsize=1)
 def get_project_rootpath():
-    """
-    获取项目根目录。此函数的能力体现在，不论当前module被import到任何位置，都可以正确获取项目根目录
-    :return:
-    """
+    """获取项目根目录。优先按包文件位置解析，向上查找 .idea/.git，到达文件系统根目录时终止（杜绝死循环）。"""
     path = os.path.realpath(os.curdir)
     while True:
-        # PyCharm项目中，'.idea'是必然存在的，且名称唯一
-        if '.idea' in os.listdir(path):
+        try:
+            entries = os.listdir(path)
+        except OSError:
+            break
+        if '.idea' in entries or ('.git' in entries and 'luboman' in entries):
             return path
-        path = os.path.dirname(path)
+        parent = os.path.dirname(path)
+        if parent == path:
+            break
+        path = parent
+    return _DEFAULT_PROJECT_ROOT
+
+
+def _ensure_dir_once(path: str) -> str:
+    if path not in _CREATED_DIRS:
+        os.makedirs(path, exist_ok=True)
+        _CREATED_DIRS.add(path)
+    return path
 
 
 def get_data_dir():
-    return '/data' if os.path.exists('/.dockerenv') else f'{get_project_rootpath()}/data'
+    return '/data' if _IS_DOCKER else os.path.join(get_project_rootpath(), 'data')
 
 
 def get_video_dir():
-    path = os.path.join(get_data_dir(), 'video')
-    os.makedirs(path, exist_ok=True)
-
-    return path
+    return _ensure_dir_once(os.path.join(get_data_dir(), 'video'))
 
 
 def get_public_dir():
-    path = os.path.join(get_data_dir(), 'public')
-    os.makedirs(path, exist_ok=True)
-
-    return path
+    return _ensure_dir_once(os.path.join(get_data_dir(), 'public'))
 
 
 def remove_filelist(file_list):
@@ -108,14 +120,14 @@ def remove_file(file: str):
 
 
 def rename(filepath):
+    src = filepath + '.part'
     try:
-        os.rename(filepath + '.part', filepath)
-        logger.info(f'更名 {filepath + ".part"} 为 {filepath}')
+        os.replace(src, filepath)
+        logger.info(f'更名 {src} 为 {filepath}')
     except FileNotFoundError:
-        logger.debug(f'文件不存在: {filepath + ".part"}')
-    except FileExistsError:
-        os.rename(filepath + '.part', filepath)
-        logger.info(f'更名 {filepath + ".part"} 为 {filepath} 失败, {filepath} 已存在')
+        logger.debug(f'文件不存在: {src}')
+    except OSError as e:
+        logger.warning(f'更名 {src} 为 {filepath} 失败: {e}')
 
 
 def download_file(url, local_path, headers=None):
@@ -140,14 +152,18 @@ def json_loads(s: str):
         return {}
 
 class NamedLock:
-    """
-    简单实现的命名锁
-    """
+    """线程安全的命名锁"""
     from _thread import LockType
     _lock_dict = {}
+    _meta_lock = threading.Lock()
 
     def __new__(cls, name) -> LockType:
-        import threading
-        if name not in cls._lock_dict:
-            cls._lock_dict[name] = threading.Lock()
-        return cls._lock_dict[name]
+        lock = cls._lock_dict.get(name)
+        if lock is not None:
+            return lock
+        with cls._meta_lock:
+            lock = cls._lock_dict.get(name)
+            if lock is None:
+                lock = threading.Lock()
+                cls._lock_dict[name] = lock
+            return lock

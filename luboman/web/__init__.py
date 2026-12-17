@@ -166,10 +166,11 @@ def _probe_live_room(room_url):
         logger.warning(f"探测直播间失败: {room_url}: {e}")
         is_living = False
     finally:
-        # 立即停用后台线程（录制线程最多再空转一个 3 秒轮询周期后自行退出）
+        # 立即停用可能创建的后台线程（惰性初始化后探测场景不会拉起 EventManager 或录制线程）
         try:
             plugin._active = False
-            plugin.event_manager.stop()
+            if getattr(plugin, 'event_manager', None):
+                plugin.event_manager.stop()
         except Exception:
             pass
 
@@ -314,21 +315,27 @@ def _delete_douyin_upload_template(template_id):
     return DB.delete_douyin_upload_template(template_id)
 
 
-def _build_douyin_publish_room_data(douyin_upload_template_id, live_room_id, room_data_override):
-    """组装抖音上传插件需要的 room_data.douyin_upload_template 上下文。"""
+def _build_template_publish_room_data(
+    template_model, account_model, template_id, account_id_attr,
+    template_key, account_key, live_room_id, room_data_override,
+):
+    """通用组装投稿模板+账号+房间上下文（B站与抖音共用）。"""
+    tpl_name = template_model._meta.table_name
+    acc_name = account_model._meta.table_name
     try:
-        template = DouyinUploadTemplate.get_by_id_(douyin_upload_template_id)
-    except DouyinUploadTemplate.DoesNotExist:
-        raise ValueError(f'douyin_upload_template not found: {douyin_upload_template_id}')
-    if template.douyin_account_id is None:
-        raise ValueError('douyin_upload_template has no douyin_account_id')
+        template = template_model.get_by_id_(template_id)
+    except template_model.DoesNotExist:
+        raise ValueError(f'{tpl_name} not found: {template_id}')
+    account_id = getattr(template, account_id_attr, None)
+    if account_id is None:
+        raise ValueError(f'{tpl_name} has no {account_id_attr}')
     try:
-        account = DouyinAccount.get_by_id_(template.douyin_account_id)
-    except DouyinAccount.DoesNotExist:
-        raise ValueError(f'douyin_account not found: {template.douyin_account_id}')
+        account = account_model.get_by_id_(account_id)
+    except account_model.DoesNotExist:
+        raise ValueError(f'{acc_name} not found: {account_id}')
 
     template_info = model_to_dict(template)
-    template_info['douyin_account'] = model_to_dict(account)
+    template_info[account_key] = model_to_dict(account)
 
     room_data = {}
     if live_room_id:
@@ -338,14 +345,36 @@ def _build_douyin_publish_room_data(douyin_upload_template_id, live_room_id, roo
         except LiveRoom.DoesNotExist:
             raise ValueError(f'live_room not found: {live_room_id}')
 
-    # 仅允许覆盖少量标题模板相关字段，避免误改模板/账号上下文
     for field in BILI_PUBLISH_ROOM_DATA_FIELDS:
         if field in room_data_override:
             room_data[field] = room_data_override[field]
 
-    room_data['douyin_upload_template'] = template_info
-    room_data['douyin_upload_template_id'] = template_info['id']
+    room_data[template_key] = template_info
+    room_data[f'{template_key}_id'] = template_info['id']
     return room_data
+
+
+def _validate_publish_file_list(raw_items, video_dir, min_size):
+    file_list = []
+    for raw_item in raw_items:
+        raw_path = raw_item.get('video')
+        real = _validate_publish_video_path(raw_path, video_dir, min_size)
+        file_info = {'video': real}
+        if raw_item.get('id') is not None:
+            file_info['id'] = raw_item.get('id')
+        file_list.append(file_info)
+    if not file_list:
+        raise ValueError('no files to publish')
+    return file_list
+
+
+def _build_douyin_publish_room_data(douyin_upload_template_id, live_room_id, room_data_override):
+    """组装抖音上传插件需要的 room_data.douyin_upload_template 上下文。"""
+    return _build_template_publish_room_data(
+        DouyinUploadTemplate, DouyinAccount, douyin_upload_template_id,
+        'douyin_account_id', 'douyin_upload_template', 'douyin_account',
+        live_room_id, room_data_override,
+    )
 
 
 def _prepare_douyin_publish(data):
@@ -363,24 +392,8 @@ def _prepare_douyin_publish(data):
 
     video_dir = os.path.realpath(get_video_dir())
     min_size = int(config.get('filtering_threshold_file_size', 5)) * 1024 * 1024
-
-    if file_ids:
-        raw_items = _resolve_publish_record_files_from_ids(file_ids)
-    else:
-        raw_items = [{'video': video} for video in videos]
-
-    file_list = []
-    for raw_item in raw_items:
-        raw_path = raw_item.get('video')
-        real = _validate_publish_video_path(raw_path, video_dir, min_size)
-        file_info = {'video': real}
-        if raw_item.get('id') is not None:
-            file_info['id'] = raw_item.get('id')
-        file_list.append(file_info)
-
-    if not file_list:
-        raise ValueError('no files to publish')
-
+    raw_items = _resolve_publish_record_files_from_ids(file_ids) if file_ids else [{'video': v} for v in videos]
+    file_list = _validate_publish_file_list(raw_items, video_dir, min_size)
     return template_ids, live_room_id, room_data_override, file_list
 
 
@@ -435,9 +448,94 @@ def _as_bool(value, default=False):
     return bool(value)
 
 
-def _record_file_disk_info(record):
+_REAL_LIST_RECORD_FILE_FUNC = DB.list_record_file.__func__
+_REAL_LIST_ROOM_SUMMARY_FUNC = DB.list_record_file_room_summary.__func__
+
+
+class _DirStatCache:
+    """请求级目录存在性缓存：每目录仅执行 1 次 os.scandir 提取现存文件名集合，立即释放 DirEntry。
+
+    - 存在性过滤（全表扫描阶段）：仅保留 set[str] 文件名集合（悬空软链在扫描时即剔除），
+      零 DirEntry 常驻内存，单文件判定退化为 O(1) 哈希表查找。
+    - 详情 stat（仅对当前页 <=page_size 条调用）：直接 os.stat 单次获取 size/mtime。
+    """
+
+    __slots__ = ('_dirs',)
+
+    def __init__(self):
+        self._dirs = {}  # dirpath -> set[str] | None
+
+    def _scan_dir(self, dirpath):
+        names = self._dirs.get(dirpath, False)
+        if names is not False:
+            return names
+        try:
+            with os.scandir(dirpath) as it:
+                names = {
+                    entry.name
+                    for entry in it
+                    if not entry.is_symlink() or os.path.exists(entry.path)
+                }
+        except OSError:
+            names = None
+        self._dirs[dirpath] = names
+        return names
+
+    def exists(self, path, status=RECORD_FILE_STATUS_COMPLETED) -> bool:
+        if not path:
+            return False
+        dirpath, fname = os.path.split(path)
+        if not dirpath or not fname:
+            return os.path.exists(path)
+        names = self._scan_dir(dirpath)
+        if names is None:
+            return False
+        if fname in names:
+            return True
+        if status == RECORD_FILE_STATUS_RECORDING:
+            return f'{fname}.part' in names
+        return False
+
+    def stat_path(self, path, status=RECORD_FILE_STATUS_COMPLETED):
+        if not path:
+            return False, None, None
+        dirpath, fname = os.path.split(path)
+        if dirpath and fname:
+            names = self._scan_dir(dirpath)
+            if names is None:
+                return False, None, None
+            if fname in names:
+                try:
+                    st = os.stat(path)
+                    return True, st.st_size, st.st_mtime
+                except OSError:
+                    pass
+            if status == RECORD_FILE_STATUS_RECORDING and f'{fname}.part' in names:
+                try:
+                    st = os.stat(f'{path}.part')
+                    return True, st.st_size, st.st_mtime
+                except OSError:
+                    pass
+            return False, None, None
+        try:
+            st = os.stat(path)
+            return True, st.st_size, st.st_mtime
+        except OSError:
+            if status == RECORD_FILE_STATUS_RECORDING:
+                try:
+                    st = os.stat(f'{path}.part')
+                    return True, st.st_size, st.st_mtime
+                except OSError:
+                    pass
+            return False, None, None
+
+
+def _record_file_disk_info(record, stat_cache=None):
     path = record.get('_video_real') or os.path.realpath(record.get('video') or '')
     status = record.get('status') or RECORD_FILE_STATUS_COMPLETED
+    if stat_cache is not None:
+        exists, size, mtime = stat_cache.stat_path(path, status)
+        return path, exists, size, mtime
     size = mtime = None
     exists = False
     if path:
@@ -454,13 +552,16 @@ def _record_file_disk_info(record):
     return path, exists, size, mtime
 
 
-def _record_file_entry(record):
-    path, exists, size, mtime = _record_file_disk_info(record)
+def _record_file_entry(record, stat_cache=None, video_dir_real=None):
+    path, exists, size, mtime = _record_file_disk_info(record, stat_cache=stat_cache)
     status = record.get('status') or RECORD_FILE_STATUS_COMPLETED
     return {
         'id': record.get('id'),
         'video': path,
-        'stream_url': _build_record_file_static_url(path) if status != RECORD_FILE_STATUS_RECORDING else None,
+        'stream_url': (
+            _build_record_file_static_url(path, video_dir_real=video_dir_real)
+            if status != RECORD_FILE_STATUS_RECORDING else None
+        ),
         'filename': os.path.basename(path) if path else None,
         'size': size,
         'mtime': mtime,
@@ -479,10 +580,8 @@ def _record_file_entry(record):
 
 
 def _list_record_files_data(params):
-    """纯数据库驱动的录像列表：SQL 过滤查询，按 exists_only 口径返回准确分页总数。
+    """纯数据库驱动的录像列表：SQL 过滤 + 目录级 scandir 缓存 + 先分页后物化单页条目。
 
-    不再全盘 os.walk 合并磁盘文件（曾导致请求挂死）。exists 过滤依赖磁盘，开启时会先按
-    DB 条件取出匹配记录，stat 后再分页，确保 total 与实际可见文件一致；关闭时仅 stat 当前页。
     返回 (list, total, page)。
     """
     page = max(1, _as_int(params.get('page')) or 1)
@@ -498,17 +597,47 @@ def _list_record_files_data(params):
     }
 
     exists_only = _as_bool(params.get('exists_only'), default=True)
+    stat_cache = _DirStatCache()
+    video_dir_real = os.path.realpath(get_video_dir())
 
     if exists_only:
-        records, _ = DB.list_record_file(filters)
-        entries = [_record_file_entry(record) for record in records]
-        entries = [entry for entry in entries if entry['exists']]
-        total = len(entries)
         start = (page - 1) * page_size
-        entries = entries[start:start + page_size]
+        # 真实 DB 走两阶段流式路径：fetchmany 流式投影 (id, video, status) + scandir 过滤 -> 仅按本页 <=page_size 个 id 加载完整列
+        if getattr(DB.list_record_file, '__func__', None) is _REAL_LIST_RECORD_FILE_FUNC:
+            end = start + page_size
+            total = 0
+            page_ids = []
+            for row_id, video, status in DB.iter_record_file_scan_rows(filters, include_begin_time=False):
+                if stat_cache.exists(video, status or RECORD_FILE_STATUS_COMPLETED):
+                    if start <= total < end:
+                        page_ids.append(row_id)
+                    total += 1
+            page_records = DB.get_record_files_by_ids(page_ids)
+            entries = [
+                _record_file_entry(record, stat_cache=stat_cache, video_dir_real=video_dir_real)
+                for record in page_records
+            ]
+        else:
+            records, _ = DB.list_record_file(filters)
+            existing_records = [
+                record for record in records
+                if stat_cache.exists(
+                    record.get('_video_real') or record.get('video') or '',
+                    record.get('status') or RECORD_FILE_STATUS_COMPLETED,
+                )
+            ]
+            total = len(existing_records)
+            page_records = existing_records[start:start + page_size]
+            entries = [
+                _record_file_entry(record, stat_cache=stat_cache, video_dir_real=video_dir_real)
+                for record in page_records
+            ]
     else:
         records, total = DB.list_record_file(filters, page=page, page_size=page_size)
-        entries = [_record_file_entry(record) for record in records]
+        entries = [
+            _record_file_entry(record, stat_cache=stat_cache, video_dir_real=video_dir_real)
+            for record in records
+        ]
 
     return entries, total, page
 
@@ -524,12 +653,56 @@ def _is_later_datetime(value, current):
         return str(value) > str(current)
 
 
+def _parse_db_datetime(value):
+    if value is None or isinstance(value, datetime.datetime):
+        return value
+    if isinstance(value, str):
+        try:
+            return datetime.datetime.fromisoformat(value)
+        except ValueError:
+            pass
+    return value
+
+
 def _list_record_file_room_summary_data(params=None):
     exists_only = _as_bool((params or {}).get('exists_only'), default=True)
-    summary = DB.list_record_file_room_summary()
     if not exists_only:
-        return summary
+        return DB.list_record_file_room_summary()
 
+    stat_cache = _DirStatCache()
+    use_fast_path = (
+        getattr(DB.list_record_file_room_summary, '__func__', None) is _REAL_LIST_ROOM_SUMMARY_FUNC
+        and getattr(DB.list_record_file, '__func__', None) is _REAL_LIST_RECORD_FILE_FUNC
+    )
+
+    if use_fast_path:
+        summary = DB.list_room_summary_skeleton()
+        summary_map = {item['live_room_id']: item for item in summary}
+        # 已按 begin_time DESC 排好序：流式扫描，每个房间首个磁盘存在记录即为 last_begin_time
+        orphaned = []
+        for _row_id, room_id, begin_time, video, status in DB.iter_record_file_scan_rows(include_begin_time=True):
+            if not stat_cache.exists(video, status or RECORD_FILE_STATUS_COMPLETED):
+                continue
+            target = summary_map.get(room_id)
+            if target is None:
+                target = {
+                    'live_room_id': room_id,
+                    'room_name': f'未关联直播间 #{room_id}' if room_id is not None else '未关联直播间',
+                    'room_platform': None,
+                    'room_owner': None,
+                    'room_url': None,
+                    'live_state': None,
+                    'file_count': 0,
+                    'last_begin_time': None,
+                }
+                summary_map[room_id] = target
+                orphaned.append(target)
+            target['file_count'] += 1
+            if target['last_begin_time'] is None and begin_time is not None:
+                target['last_begin_time'] = _parse_db_datetime(begin_time)
+        return summary + orphaned
+
+    summary = DB.list_record_file_room_summary()
     summary_map = {}
     for item in summary:
         item['file_count'] = 0
@@ -539,8 +712,9 @@ def _list_record_file_room_summary_data(params=None):
     records, _ = DB.list_record_file()
     orphaned = []
     for record in records:
-        _, exists, _, _ = _record_file_disk_info(record)
-        if not exists:
+        path = record.get('_video_real') or record.get('video') or ''
+        status = record.get('status') or RECORD_FILE_STATUS_COMPLETED
+        if not stat_cache.exists(path, status):
             continue
 
         room_id = record.get('live_room_id')
@@ -567,11 +741,11 @@ def _list_record_file_room_summary_data(params=None):
     return summary + orphaned
 
 
-def _build_record_file_static_url(path):
-    """构造 nginx 静态播放 URL。仅允许 video 目录下的路径。"""
+def _build_record_file_static_url(path, video_dir_real=None):
+    """构造 nginx 静态播放 URL。仅允许 video 目录下的路径（强制 realpath 防 ../ 与软链穿越）。"""
     if not path:
         return None
-    video_dir = os.path.realpath(get_video_dir())
+    video_dir = video_dir_real if video_dir_real is not None else os.path.realpath(get_video_dir())
     real = os.path.realpath(path)
     if real != video_dir and not real.startswith(video_dir + os.sep):
         return None
@@ -623,55 +797,35 @@ def _validate_publish_video_path(raw_path, video_dir, min_size):
 
 
 def _resolve_publish_record_files_from_ids(file_ids):
-    """按 file_ids 顺序解析数据库录像记录。"""
-    records = []
+    """按 file_ids 顺序批量解析数据库录像记录（单次 IN 查询替代 N 次往返）。"""
+    ids = list(file_ids or [])
+    if not ids:
+        return []
     with db.connection_context():
-        for file_id in file_ids:
-            try:
-                record = RecordFile.get_by_id_(file_id)
-            except RecordFile.DoesNotExist:
-                raise ValueError(f'record file not found: {file_id}')
-            if record.status and record.status != RECORD_FILE_STATUS_COMPLETED:
-                raise ValueError(f'record file is still recording: {file_id}')
-            if not record.video:
-                raise ValueError(f'record file has no video path: {file_id}')
-            records.append({'id': record.id, 'video': record.video})
+        by_id = {
+            rec.id: rec
+            for rec in RecordFile.select().where(RecordFile.id.in_(ids))
+        }
+    records = []
+    for file_id in ids:
+        record = by_id.get(file_id)
+        if record is None:
+            raise ValueError(f'record file not found: {file_id}')
+        if record.status and record.status != RECORD_FILE_STATUS_COMPLETED:
+            raise ValueError(f'record file is still recording: {file_id}')
+        if not record.video:
+            raise ValueError(f'record file has no video path: {file_id}')
+        records.append({'id': record.id, 'video': record.video, 'live_room_id': record.live_room_id})
     return records
 
 
 def _build_bili_publish_room_data(bili_upload_template_id, live_room_id, room_data_override):
     """组装现有上传插件需要的 room_data.bili_upload_template 上下文。"""
-    try:
-        template = BiliUploadTemplate.get_by_id_(bili_upload_template_id)
-    except BiliUploadTemplate.DoesNotExist:
-        raise ValueError(f'bili_upload_template not found: {bili_upload_template_id}')
-    if template.bili_account_id is None:
-        raise ValueError('bili_upload_template has no bili_account_id')
-    try:
-        account = BiliAccount.get_by_id_(template.bili_account_id)
-    except BiliAccount.DoesNotExist:
-        raise ValueError(f'bili_account not found: {template.bili_account_id}')
-
-    template_info = model_to_dict(template)
-    template_info['bili_account'] = model_to_dict(account)
-
-    room_data = {}
-    if live_room_id:
-        try:
-            room = LiveRoom.get_by_id_(live_room_id)
-            room_data = model_to_dict(room)
-        except LiveRoom.DoesNotExist:
-            raise ValueError(f'live_room not found: {live_room_id}')
-
-    # 仅允许覆盖少量标题模板相关字段，避免误改模板/账号上下文
-    for field in BILI_PUBLISH_ROOM_DATA_FIELDS:
-        if field in room_data_override:
-            room_data[field] = room_data_override[field]
-
-    room_data['bili_upload_template'] = template_info
-    # 覆盖为本次实际使用的模板id，避免沿用房间旧单模板列导致 SubmissionTask 记录错模板
-    room_data['bili_upload_template_id'] = template_info['id']
-    return room_data
+    return _build_template_publish_room_data(
+        BiliUploadTemplate, BiliAccount, bili_upload_template_id,
+        'bili_account_id', 'bili_upload_template', 'bili_account',
+        live_room_id, room_data_override,
+    )
 
 
 def _apply_bili_publish_upower(room_data, enabled_raw):
@@ -684,10 +838,7 @@ def _apply_bili_publish_upower(room_data, enabled_raw):
 
 
 def _prepare_bili_publish(data):
-    """同步校验并组装手动发布的上传上下文，返回 (template_ids, live_room_id, room_data_override, file_list)。
-
-    支持 bili_upload_template_ids（列表，可多选模板投多个账号）与旧的 bili_upload_template_id（单值）。
-    """
+    """同步校验并组装手动发布的上传上下文，返回 (template_ids, live_room_id, room_data_override, file_list)。"""
     file_ids = data.get('file_ids')
     videos = data.get('videos')
     template_ids = resolve_room_bili_template_ids(data)
@@ -701,24 +852,8 @@ def _prepare_bili_publish(data):
 
     video_dir = os.path.realpath(get_video_dir())
     min_size = int(config.get('filtering_threshold_file_size', 5)) * 1024 * 1024
-
-    if file_ids:
-        raw_items = _resolve_publish_record_files_from_ids(file_ids)
-    else:
-        raw_items = [{'video': video} for video in videos]
-
-    file_list = []
-    for raw_item in raw_items:
-        raw_path = raw_item.get('video')
-        real = _validate_publish_video_path(raw_path, video_dir, min_size)
-        file_info = {'video': real}
-        if raw_item.get('id') is not None:
-            file_info['id'] = raw_item.get('id')
-        file_list.append(file_info)
-
-    if not file_list:
-        raise ValueError('no files to publish')
-
+    raw_items = _resolve_publish_record_files_from_ids(file_ids) if file_ids else [{'video': v} for v in videos]
+    file_list = _validate_publish_file_list(raw_items, video_dir, min_size)
     return template_ids, live_room_id, room_data_override, file_list
 
 
@@ -797,32 +932,15 @@ def _prepare_storage_publish(data):
     if file_ids:
         raw_items = _resolve_publish_record_files_from_ids(file_ids)
         if live_room_id is None:
-            room_ids = []
-            with db.connection_context():
-                for item in raw_items:
-                    try:
-                        record = RecordFile.get_by_id_(item['id'])
-                    except RecordFile.DoesNotExist:
-                        continue
-                    if record.live_room_id:
-                        room_ids.append(record.live_room_id)
-            unique_rooms = list(dict.fromkeys(room_ids))
+            unique_rooms = list(dict.fromkeys(
+                item['live_room_id'] for item in raw_items if item.get('live_room_id')
+            ))
             if len(unique_rooms) == 1:
                 live_room_id = unique_rooms[0]
     else:
         raw_items = [{'video': video} for video in videos]
 
-    file_list = []
-    for raw_item in raw_items:
-        raw_path = raw_item.get('video')
-        real = _validate_publish_video_path(raw_path, video_dir, min_size)
-        file_info = {'video': real}
-        if raw_item.get('id') is not None:
-            file_info['id'] = raw_item.get('id')
-        file_list.append(file_info)
-
-    if not file_list:
-        raise ValueError('no files to publish')
+    file_list = _validate_publish_file_list(raw_items, video_dir, min_size)
     return platform, live_room_id, file_list
 
 
@@ -1433,21 +1551,22 @@ async def list_record_file_room_summary(request):
         return error(1, str(e))
 
 
+def _serve_static_under(base_dir: str, rel_path: str):
+    """通用静态文件响应：realpath 消解穿越片段并严格限制在 base_dir 内。"""
+    base_real = os.path.realpath(base_dir)
+    real = os.path.realpath(os.path.join(base_real, rel_path))
+    if real != base_real and not real.startswith(base_real + os.sep):
+        return web.Response(status=403, text='forbidden')
+    if not os.path.isfile(real):
+        return web.Response(status=404, text=f'file not found: {rel_path}')
+    return web.FileResponse(real)
+
+
 @routes.get('/video/{path:.*}')
 async def serve_video_static(request):
-    """后端直接提供 /video/ 静态文件。FileResponse 支持 Range（flv.js 拖动播放依赖 206），
-    使无 nginx /video 反代的部署（单容器、本地 dev 代理）也能在线播放。
-    经 /api 前缀代理后与 nginx 静态地址同路径，前端无需区分部署形态。"""
+    """后端直接提供 /video/ 静态文件（支持 Range 206）。"""
     try:
-        video_dir = os.path.realpath(get_video_dir())
-        rel_path = request.match_info.get('path') or ''
-        # realpath 消解 ../ 等穿越片段，再前缀校验限制在 video 目录内
-        real = os.path.realpath(os.path.join(video_dir, rel_path))
-        if real != video_dir and not real.startswith(video_dir + os.sep):
-            return web.Response(status=403, text='forbidden')
-        if not os.path.isfile(real):
-            return web.Response(status=404, text=f'file not found: {rel_path}')
-        return web.FileResponse(real)
+        return _serve_static_under(get_video_dir(), request.match_info.get('path') or '')
     except web.HTTPException:
         raise
     except Exception as e:
@@ -1457,17 +1576,9 @@ async def serve_video_static(request):
 
 @routes.get('/public/{path:.*}')
 async def serve_public_static(request):
-    """后端直接提供 /public/ 静态文件（直播封面缓存、自定义封面、片头等），
-    使无 nginx 的部署也能预览。与 serve_video_static 同款 realpath+前缀校验。"""
+    """后端直接提供 /public/ 静态文件（直播封面缓存、自定义封面、片头等）。"""
     try:
-        public_dir = os.path.realpath(get_public_dir())
-        rel_path = request.match_info.get('path') or ''
-        real = os.path.realpath(os.path.join(public_dir, rel_path))
-        if real != public_dir and not real.startswith(public_dir + os.sep):
-            return web.Response(status=403, text='forbidden')
-        if not os.path.isfile(real):
-            return web.Response(status=404, text=f'file not found: {rel_path}')
-        return web.FileResponse(real)
+        return _serve_static_under(get_public_dir(), request.match_info.get('path') or '')
     except web.HTTPException:
         raise
     except Exception as e:

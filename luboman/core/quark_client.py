@@ -7,6 +7,8 @@ pre（parallel_upload）→ 分片 PUT（OSS + X-Oss-Hash-Ctx）→ hash 确认�
 """
 
 import base64
+import ctypes
+import ctypes.util
 import email.utils
 import hashlib
 import html
@@ -66,23 +68,108 @@ def _oss_date():
     return email.utils.formatdate(time.time(), usegmt=True)
 
 
+class _OpenSSLShaCtx(ctypes.Structure):
+    """匹配 OpenSSL SHA_CTX 内存布局，用于原生 C/ASM 加速增量 SHA-1 状态提取。"""
+    _fields_ = [
+        ('h0', ctypes.c_uint32),
+        ('h1', ctypes.c_uint32),
+        ('h2', ctypes.c_uint32),
+        ('h3', ctypes.c_uint32),
+        ('h4', ctypes.c_uint32),
+        ('Nl', ctypes.c_uint32),
+        ('Nh', ctypes.c_uint32),
+        ('data', ctypes.c_uint32 * 16),
+        ('num', ctypes.c_uint),
+    ]
+
+
+def _load_openssl_sha1():
+    """加载 Python 链接的 OpenSSL SHA1_Init/Update/Final 并做 ABI 自检，失败返回 None。"""
+    candidates = []
+    try:
+        import _hashlib
+        if getattr(_hashlib, '__file__', None):
+            candidates.append(_hashlib.__file__)
+    except Exception:
+        pass
+    crypto_lib = ctypes.util.find_library('crypto')
+    if crypto_lib:
+        candidates.append(crypto_lib)
+    candidates.extend(('libcrypto.so.3', 'libcrypto.so.1.1', 'libcrypto.dylib'))
+
+    for path in candidates:
+        try:
+            lib = ctypes.CDLL(path)
+            sha1_init = lib.SHA1_Init
+            sha1_update = lib.SHA1_Update
+            sha1_final = lib.SHA1_Final
+        except (OSError, AttributeError):
+            continue
+
+        sha1_init.argtypes = [ctypes.POINTER(_OpenSSLShaCtx)]
+        sha1_init.restype = ctypes.c_int
+        sha1_update.argtypes = [ctypes.POINTER(_OpenSSLShaCtx), ctypes.c_char_p, ctypes.c_size_t]
+        sha1_update.restype = ctypes.c_int
+        sha1_final.argtypes = [ctypes.c_char_p, ctypes.POINTER(_OpenSSLShaCtx)]
+        sha1_final.restype = ctypes.c_int
+
+        # ABI 自检：对比标准 SHA-1 向量与纯 Python 64 字节块后中间态，不匹配则安全回退
+        try:
+            sample = b'a' * 65
+            ctx = _OpenSSLShaCtx()
+            if sha1_init(ctypes.byref(ctx)) != 1:
+                continue
+            if sha1_update(ctypes.byref(ctx), sample, len(sample)) != 1:
+                continue
+            # b'a' * 64 压缩后的标准 SHA-1 中间态 + 65*8=520 bits
+            py_ref = _Sha1Running(force_python=True)
+            py_ref.update(sample)
+            if (
+                [ctx.h0, ctx.h1, ctx.h2, ctx.h3, ctx.h4] != py_ref.h
+                or ctx.Nl != (len(sample) * 8)
+                or ctx.Nh != 0
+            ):
+                continue
+            out = ctypes.create_string_buffer(20)
+            if sha1_final(out, ctypes.byref(ctx)) != 1:
+                continue
+            if out.raw.hex() != hashlib.sha1(sample).hexdigest():
+                continue
+            return (sha1_init, sha1_update, sha1_final)
+        except Exception:
+            continue
+    return None
+
+
 class _Sha1Running:
     """可导出内部中间态的 SHA-1，供 X-Oss-Hash-Ctx 使用。
 
     OSS 要的是处理完完整 64 字节块之后的 h0-h4，不是 finalized digest。
+    优先走 OpenSSL 原生 SHA1_Update（C/ASM，吞吐 >2GB/s），不可用时自动回退纯 Python。
     """
 
     _H0 = (0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0)
 
-    def __init__(self):
-        self.h = list(self._H0)
-        self.buf = b''
+    def __init__(self, force_python: bool = False):
         self.nbytes = 0
+        self._native = None if force_python else _OPENSSL_SHA1
+        if self._native is not None:
+            self._ctx = _OpenSSLShaCtx()
+            self._native[0](ctypes.byref(self._ctx))
+        else:
+            self._ctx = None
+            self.h = list(self._H0)
+            self.buf = b''
 
     def update(self, data):
         if not data:
             return
+        if not isinstance(data, bytes):
+            data = bytes(data)
         self.nbytes += len(data)
+        if self._native is not None:
+            self._native[1](ctypes.byref(self._ctx), data, len(data))
+            return
         data = self.buf + data
         offset = 0
         end = len(data) - (len(data) % 64)
@@ -122,13 +209,18 @@ class _Sha1Running:
     def snapshot(self):
         """当前完整块之后的 Hash-Ctx（忽略未满 64 字节的尾巴，对齐官方实现）。"""
         total_bits = self.nbytes * 8
+        if self._native is not None:
+            ctx = self._ctx
+            h0, h1, h2, h3, h4 = ctx.h0, ctx.h1, ctx.h2, ctx.h3, ctx.h4
+        else:
+            h0, h1, h2, h3, h4 = self.h
         return {
             'hash_type': 'sha1',
-            'h0': str(self.h[0]),
-            'h1': str(self.h[1]),
-            'h2': str(self.h[2]),
-            'h3': str(self.h[3]),
-            'h4': str(self.h[4]),
+            'h0': str(h0),
+            'h1': str(h1),
+            'h2': str(h2),
+            'h3': str(h3),
+            'h4': str(h4),
             'Nl': str(total_bits & 0xFFFFFFFF),
             'Nh': str(total_bits >> 32),
             'data': '',
@@ -137,7 +229,13 @@ class _Sha1Running:
 
     def hexdigest(self):
         """标准 SHA-1 终态，仅用于单测对照 hashlib。"""
-        clone = _Sha1Running()
+        if self._native is not None:
+            clone = _OpenSSLShaCtx()
+            ctypes.memmove(ctypes.byref(clone), ctypes.byref(self._ctx), ctypes.sizeof(clone))
+            out = ctypes.create_string_buffer(20)
+            self._native[2](out, ctypes.byref(clone))
+            return out.raw.hex()
+        clone = _Sha1Running(force_python=True)
         clone.h = list(self.h)
         clone.buf = self.buf
         clone.nbytes = self.nbytes
@@ -151,6 +249,9 @@ class _Sha1Running:
 
 def _rol32(value, bits):
     return ((value << bits) | (value >> (32 - bits))) & 0xFFFFFFFF
+
+
+_OPENSSL_SHA1 = _load_openssl_sha1()
 
 
 def encode_hash_ctx(ctx):

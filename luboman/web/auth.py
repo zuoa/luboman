@@ -28,6 +28,7 @@ LOCKOUT_DURATION = 600           # 触发锁定后的锁定时长（秒）
 GLOBAL_WINDOW = 60               # 全局限流窗口（秒）
 MAX_FAILS_GLOBAL = 20            # 窗口内全局最大失败次数
 LOGIN_FAIL_DELAY = 0.5           # 失败响应恒定延迟（秒）
+MAX_TRACKED_IPS = 10000          # 内存中最多追踪的 IP 数，防止分布式爆破伪造 XFF 导致 OOM
 
 _password = os.environ.get('WEBUI_PASSWORD') or ''
 AUTH_ENABLED = bool(_password)
@@ -108,16 +109,40 @@ def global_limit_hit() -> bool:
     return len(_fail_global) >= MAX_FAILS_GLOBAL
 
 
+def _prune_ip_tables(now: float):
+    """清理过期的 IP 失败计数与锁定项，超限时按最旧驱逐，保证内存有上界。"""
+    cutoff = now - FAIL_WINDOW
+    stale_fail_ips = [ip for ip, ts_list in _fail_by_ip.items() if not ts_list or ts_list[-1] <= cutoff]
+    for ip in stale_fail_ips:
+        _fail_by_ip.pop(ip, None)
+
+    expired_locks = [ip for ip, until in _locked_until.items() if until <= now]
+    for ip in expired_locks:
+        _locked_until.pop(ip, None)
+
+    if len(_fail_by_ip) > MAX_TRACKED_IPS:
+        excess = len(_fail_by_ip) - MAX_TRACKED_IPS
+        for ip in list(_fail_by_ip.keys())[:excess]:
+            _fail_by_ip.pop(ip, None)
+
+    if len(_locked_until) > MAX_TRACKED_IPS:
+        excess = len(_locked_until) - MAX_TRACKED_IPS
+        for ip in list(_locked_until.keys())[:excess]:
+            _locked_until.pop(ip, None)
+
+
 def record_failure(ip: str):
     """记录一次失败；若触发单 IP 锁定则设置锁定截止时间。"""
     now = time.time()
     _fail_global.append(now)
+    if len(_fail_by_ip) >= MAX_TRACKED_IPS or len(_locked_until) >= MAX_TRACKED_IPS:
+        _prune_ip_tables(now)
     fails = _prune(_fail_by_ip.get(ip, []), FAIL_WINDOW, now)
     fails.append(now)
     _fail_by_ip[ip] = fails
     if len(fails) >= MAX_FAILS_PER_IP:
         _locked_until[ip] = now + LOCKOUT_DURATION
-        _fail_by_ip[ip] = []
+        _fail_by_ip.pop(ip, None)
         logger.warning(f"登录失败次数过多，IP {ip} 已锁定 {LOCKOUT_DURATION // 60} 分钟")
 
 

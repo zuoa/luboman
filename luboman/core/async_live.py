@@ -15,25 +15,18 @@ logger = logging.getLogger('luboman')
 
 
 class AsyncLiveBase:
-    """异步化的直播基类 - 使用组合模式避免多重继承冲突"""
-    
+    """异步化的直播基类 - 组合模式，通过属性代理保持与 plugin_instance 单一状态源"""
+
     def __init__(self, plugin_instance):
-        # 使用组合而不是继承来避免metaclass冲突
         self.plugin_instance = plugin_instance
-        
-        # 代理所有属性到插件实例
+
+        # 只读元数据缓存
         self.room_name = plugin_instance.room_name
         self.room_url = plugin_instance.room_url
-        self.room_data = plugin_instance.room_data
         self.log_prefix = plugin_instance.log_prefix
-        self.raw_stream_url = plugin_instance.raw_stream_url
-        self.is_living = plugin_instance.is_living
-        self.living_time = plugin_instance.living_time
-        self.is_recording = plugin_instance.is_recording
-        self._active = plugin_instance._active
         self.suffix = plugin_instance.suffix
         self.fake_headers = plugin_instance.fake_headers
-        
+
         # 异步相关属性
         self.async_tasks: List[asyncio.Task] = []
         self.status_check_task: Optional[asyncio.Task] = None
@@ -42,24 +35,73 @@ class AsyncLiveBase:
         self.last_batch_update = time.time()
         self.room_scope_id = str(self.room_data.get('id', ''))
         self._registered_handlers: List[Tuple[str, Callable]] = []
-        
+
         # 录制状态管理
         self.is_recording_starting = False  # 录制启动中标志，避免重复触发
-        
+
         # 替换同步事件管理器：保留插件录制线程，但把线程产生的事件转入异步事件总线。
         self.async_event_manager = async_event_manager
         self._disable_legacy_event_manager()
         self._bridge_plugin_events()
         self._setup_async_event_handlers()
-        
+
         logger.info(f"{self.log_prefix} 使用异步模式初始化")
-    
+
+    # 动态可变状态单一真源（直接读写 plugin_instance，消除双副本同步漂移）
+    @property
+    def room_data(self):
+        return self.plugin_instance.room_data
+
+    @room_data.setter
+    def room_data(self, value):
+        self.plugin_instance.room_data = value
+
+    @property
+    def raw_stream_url(self):
+        return self.plugin_instance.raw_stream_url
+
+    @raw_stream_url.setter
+    def raw_stream_url(self, value):
+        self.plugin_instance.raw_stream_url = value
+
+    @property
+    def is_living(self):
+        return self.plugin_instance.is_living
+
+    @is_living.setter
+    def is_living(self, value):
+        self.plugin_instance.is_living = value
+
+    @property
+    def living_time(self):
+        return self.plugin_instance.living_time
+
+    @living_time.setter
+    def living_time(self, value):
+        self.plugin_instance.living_time = value
+
+    @property
+    def is_recording(self):
+        return self.plugin_instance.is_recording
+
+    @is_recording.setter
+    def is_recording(self, value):
+        self.plugin_instance.is_recording = value
+
+    @property
+    def _active(self):
+        return self.plugin_instance._active
+
+    @_active.setter
+    def _active(self, value):
+        self.plugin_instance._active = value
+
     def __getattr__(self, name):
         """代理所有未定义的属性访问到插件实例"""
         return getattr(self.plugin_instance, name)
 
     def _disable_legacy_event_manager(self):
-        """关闭插件构造时创建的同步事件管理器，避免双事件系统并行运行。"""
+        """关闭插件可能已创建的同步事件管理器，避免双事件系统并行运行。"""
         legacy_manager = getattr(self.plugin_instance, 'event_manager', None)
         if legacy_manager:
             try:
@@ -93,26 +135,18 @@ class AsyncLiveBase:
         return decorator
 
     def _unregister_async_event_handlers(self):
-        """注销当前直播间注册到全局事件总线的处理器，释放闭包中的 self 引用。"""
+        """O(1) 注销当前直播间注册到全局事件总线的处理器，释放闭包中的 self 引用。"""
         for event_type, handler in self._registered_handlers:
-            self.async_event_manager.unregister_handler(event_type, handler)
+            self.async_event_manager.unregister_handler(
+                event_type, handler, room_id=self.room_scope_id
+            )
         self._registered_handlers.clear()
 
     def _sync_state_from_plugin(self):
-        """同步插件实例中由 check_live/录制线程更新的动态状态。"""
-        self.raw_stream_url = self.plugin_instance.raw_stream_url
-        self.is_living = self.plugin_instance.is_living
-        self.living_time = self.plugin_instance.living_time
-        self.is_recording = self.plugin_instance.is_recording
-        self._active = self.plugin_instance._active
+        """保留向后兼容方法（属性已直接代理到 plugin_instance，无需手动同步）。"""
 
     def _sync_state_to_plugin(self):
-        """把异步包装层中的状态写回插件实例，供录制线程读取。"""
-        self.plugin_instance.raw_stream_url = self.raw_stream_url
-        self.plugin_instance.is_living = self.is_living
-        self.plugin_instance.living_time = self.living_time
-        self.plugin_instance.is_recording = self.is_recording
-        self.plugin_instance._active = self._active
+        """保留向后兼容方法（属性已直接代理到 plugin_instance，无需手动同步）。"""
     
     def _setup_async_event_handlers(self):
         """设置异步事件处理器"""

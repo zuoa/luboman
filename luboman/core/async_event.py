@@ -1,13 +1,13 @@
 import asyncio
 import inspect
+import itertools
 import logging
 import sys
 import time
 import traceback
-from dataclasses import dataclass, field
-from typing import Dict, List, Callable, Optional, Any
 from concurrent.futures import ThreadPoolExecutor
-import itertools
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional
 
 from luboman.core.async_utils import run_blocking
 
@@ -37,7 +37,7 @@ class AsyncEvent:
         elif self.room_id is not None and isinstance(self.data, dict):
             self.room_id = str(self.room_id)
             self.data.setdefault('room_id', self.room_id)
-    
+
     def __lt__(self, other):
         """定义小于比较，首先按优先级，然后按序列号"""
         if not isinstance(other, AsyncEvent):
@@ -45,103 +45,115 @@ class AsyncEvent:
         if self.priority != other.priority:
             return self.priority < other.priority
         return self.sequence < other.sequence
-    
+
     def __le__(self, other):
-        """定义小于等于比较"""
         if not isinstance(other, AsyncEvent):
             return NotImplemented
         return self < other or self == other
-    
+
     def __gt__(self, other):
-        """定义大于比较"""
         if not isinstance(other, AsyncEvent):
             return NotImplemented
         return not self <= other
-    
+
     def __ge__(self, other):
-        """定义大于等于比较"""
         if not isinstance(other, AsyncEvent):
             return NotImplemented
         return not self < other
-    
+
     def __eq__(self, other):
         """定义相等比较，基于序列号（每个事件都是唯一的）"""
         if not isinstance(other, AsyncEvent):
             return NotImplemented
         return self.sequence == other.sequence
-    
+
     def __hash__(self):
-        """定义哈希值，基于序列号"""
         return hash(self.sequence)
 
 
+@dataclass(**_dataclass_kwargs)
+class _HandlerEntry:
+    """不可变处理器注册项：不修改调用方函数对象属性，支持同函数多 room_id 注册。"""
+    priority: int
+    room_id: Optional[str]
+    handler: Callable
+    is_coro: bool
+
+
+def _insert_sorted(entries: List[_HandlerEntry], entry: _HandlerEntry) -> None:
+    """按 priority 升序稳定插入。"""
+    for i, existing in enumerate(entries):
+        if existing.priority > entry.priority:
+            entries.insert(i, entry)
+            return
+    entries.append(entry)
+
+
 class AsyncEventManager:
-    """异步事件管理器 - 核心改造组件"""
-    
+    """异步事件管理器 - 基于 (event_type, room_id) O(1) 路由与单协程零 Task 直调"""
+
     def __init__(self, worker_count: int = 4, queue_size: int = 5000):
-        # 使用优先队列处理事件
         self.event_queue = asyncio.PriorityQueue(maxsize=queue_size)
-        self.handlers: Dict[str, List[Callable]] = {}
+        # 全局处理器（room_id=None）与房间作用域处理器分开索引，消除 O(R) 线性扫描
+        self._global_handlers: Dict[str, List[_HandlerEntry]] = {}
+        self._room_handlers: Dict[str, Dict[str, List[_HandlerEntry]]] = {}
+        self._handlers_count = 0
         self.running = False
         self.worker_tasks: List[asyncio.Task] = []
         self.stats_task: Optional[asyncio.Task] = None
         self.worker_count = worker_count
-        
-        # 性能统计
+
         self.stats = {
             'events_processed': 0,
             'events_failed': 0,
             'events_dropped': 0,
             'average_processing_time': 0.0,
-            'queue_size': 0
+            'queue_size': 0,
         }
-        
-        # 线程池兜底（对于必须同步执行的任务）
-        self.thread_pool = ThreadPoolExecutor(
-            max_workers=4, 
-            thread_name_prefix='AsyncEvent-Sync'
-        )
+
+        # 惰性初始化同步处理器兜底线程池，避免无同步处理器时空占线程
+        self._thread_pool: Optional[ThreadPoolExecutor] = None
         self._thread_pool_shutdown = False
-        
+
+    @property
+    def thread_pool(self) -> ThreadPoolExecutor:
+        if self._thread_pool is None or self._thread_pool_shutdown:
+            self._thread_pool = ThreadPoolExecutor(
+                max_workers=4,
+                thread_name_prefix='AsyncEvent-Sync',
+            )
+            self._thread_pool_shutdown = False
+        return self._thread_pool
+
     async def start(self):
         """启动异步事件管理器"""
         if self.running:
             return
 
-        if self._thread_pool_shutdown:
-            self.thread_pool = ThreadPoolExecutor(
-                max_workers=4,
-                thread_name_prefix='AsyncEvent-Sync'
-            )
-            self._thread_pool_shutdown = False
-            
         self.running = True
         logger.info(f"启动异步事件管理器，工作进程数: {self.worker_count}")
-        
-        # 启动多个并发处理器
+
         for i in range(self.worker_count):
             task = asyncio.create_task(
                 self._event_worker(f"async-worker-{i}"),
-                name=f"async-worker-{i}"
+                name=f"async-worker-{i}",
             )
             self.worker_tasks.append(task)
-        
-        # 启动统计任务
+
         self.stats_task = asyncio.create_task(
             self._stats_reporter(),
-            name="async-stats-reporter"
+            name="async-stats-reporter",
         )
-        
         logger.info("异步事件管理器启动完成")
-    
+
     async def stop(self):
         """停止异步事件管理器"""
         if not self.running:
             return
-            
+
         logger.info("正在关闭异步事件管理器...")
         self.running = False
-        
+
         if self.stats_task and not self.stats_task.done():
             self.stats_task.cancel()
 
@@ -149,12 +161,11 @@ class AsyncEventManager:
         if self.stats_task:
             tasks.append(self.stats_task)
 
-        # 等待工作器完成当前事件，统计任务直接取消，避免关闭固定等待5分钟睡眠。
         if tasks:
             try:
                 await asyncio.wait_for(
                     asyncio.gather(*tasks, return_exceptions=True),
-                    timeout=5.0
+                    timeout=5.0,
                 )
             except asyncio.TimeoutError:
                 logger.warning("异步事件管理器关闭超时，强制终止")
@@ -163,21 +174,16 @@ class AsyncEventManager:
                         task.cancel()
 
         self._drain_event_queue()
-        
-        # 关闭线程池 - 兼容旧版本Python
-        try:
-            # Python 3.9+ 支持timeout参数
-            self.thread_pool.shutdown(wait=True, timeout=5)
-        except TypeError:
-            # Python 3.8及以下版本不支持timeout参数
-            self.thread_pool.shutdown(wait=True)
-        self._thread_pool_shutdown = True
-        
-        # 清理处理器
-        self.handlers.clear()
+
+        if self._thread_pool is not None and not self._thread_pool_shutdown:
+            self._thread_pool.shutdown(wait=True)
+            self._thread_pool_shutdown = True
+
+        self._global_handlers.clear()
+        self._room_handlers.clear()
+        self._handlers_count = 0
         self.worker_tasks.clear()
         self.stats_task = None
-        
         logger.info("异步事件管理器已关闭")
 
     def _drain_event_queue(self):
@@ -194,110 +200,142 @@ class AsyncEventManager:
         self.stats['queue_size'] = self.event_queue.qsize()
         if drained:
             logger.info(f"已清理 {drained} 个未处理的异步事件")
-    
+
     async def _event_worker(self, worker_name: str):
         """事件处理工作器"""
-        # 移除工作器启动debug日志 - 工作器启动会在manager启动时统一报告
-        
         while self.running:
             try:
-                event = None
                 try:
                     event = await asyncio.wait_for(
-                        self.event_queue.get(), 
-                        timeout=1.0
+                        self.event_queue.get(),
+                        timeout=1.0,
                     )
                 except asyncio.TimeoutError:
                     continue
-                
-                start_time = time.time()
-                
+
+                start_time = time.perf_counter()
                 try:
-                    # 处理事件
                     await self._process_event_async(event, worker_name)
 
-                    # 更新统计
-                    processing_time = time.time() - start_time
-                    self.stats['events_processed'] += 1
-
-                    # 计算平均处理时间
-                    total_events = self.stats['events_processed']
+                    processing_time = time.perf_counter() - start_time
+                    total_events = self.stats['events_processed'] + 1
+                    self.stats['events_processed'] = total_events
                     old_avg = self.stats['average_processing_time']
                     self.stats['average_processing_time'] = (
                         (old_avg * (total_events - 1) + processing_time) / total_events
                     )
                 finally:
                     self.event_queue.task_done()
-                
+
             except asyncio.CancelledError:
-                # 工作器取消是正常关闭流程，不需要debug日志
                 break
             except Exception as e:
                 self.stats['events_failed'] += 1
                 logger.error(f"事件工作器 {worker_name} 处理事件失败: {e}")
                 logger.debug(f"错误详情: {traceback.format_exc()}")
-    
+
+    async def _dispatch_return_events(self, result: Any):
+        if isinstance(result, AsyncEvent):
+            await self.send_event(result)
+        elif isinstance(result, (list, tuple)):
+            for sub_event in result:
+                if isinstance(sub_event, AsyncEvent):
+                    await self.send_event(sub_event)
+
     async def _process_event_async(self, event: AsyncEvent, worker_name: str):
-        """异步处理单个事件"""
+        """异步处理单个事件：O(1) 定位目标处理器，单处理器零 Task 直调。"""
         if not self.running:
             return
-            
-        event_type = event.type_
-        handlers = self.handlers.get(event_type)
-        if not handlers:
-            # 精简频繁debug日志：未注册的事件类型可能较多，降级为仅在必要时记录
-            return
-        
-        # 并发执行所有处理器
-        handler_tasks = []
-        event_room_id = event.room_id
-        for handler in tuple(handlers):
-            handler_room_id = getattr(handler, '_room_id', None)
-            if handler_room_id is not None and handler_room_id != event_room_id:
-                continue
 
-            handler_tasks.append(asyncio.create_task(self._run_handler(handler, event)))
-        
-        if handler_tasks:
-            # 并发执行所有处理器，收集异常但不中断其他处理器
-            results = await asyncio.gather(*handler_tasks, return_exceptions=True)
-            
-            # 处理结果和异常
-            for i, result in enumerate(results):
-                if isinstance(result, Exception):
-                    logger.error(f"事件处理器执行失败 ({worker_name}): {result}")
-                elif result:
-                    # 如果处理器返回了新事件，递归发送
-                    if isinstance(result, AsyncEvent):
-                        await self.send_event(result)
-                    elif isinstance(result, (list, tuple)):
-                        for sub_event in result:
-                            if isinstance(sub_event, AsyncEvent):
-                                await self.send_event(sub_event)
+        event_type = event.type_
+        global_entries = self._global_handlers.get(event_type)
+        room_entries = None
+        event_room_id = event.room_id
+        if event_room_id is not None:
+            room_bucket = self._room_handlers.get(event_type)
+            if room_bucket is not None:
+                room_entries = room_bucket.get(event_room_id)
+
+        if not global_entries and not room_entries:
+            return
+
+        # 99% 热路径：单一匹配处理器，免 create_task 与 gather 分配开销
+        if room_entries and not global_entries and len(room_entries) == 1:
+            entry = room_entries[0]
+            try:
+                result = await (
+                    entry.handler(event)
+                    if entry.is_coro
+                    else self._run_sync_handler(entry.handler, event)
+                )
+            except Exception as exc:
+                logger.error(f"事件处理器执行失败 ({worker_name}): {exc}")
+                return
+            if result:
+                await self._dispatch_return_events(result)
+            return
+
+        if global_entries and not room_entries and len(global_entries) == 1:
+            entry = global_entries[0]
+            try:
+                result = await (
+                    entry.handler(event)
+                    if entry.is_coro
+                    else self._run_sync_handler(entry.handler, event)
+                )
+            except Exception as exc:
+                logger.error(f"事件处理器执行失败 ({worker_name}): {exc}")
+                return
+            if result:
+                await self._dispatch_return_events(result)
+            return
+
+        # 多处理器并发路径
+        matched: List[_HandlerEntry] = []
+        if global_entries:
+            matched.extend(global_entries)
+        if room_entries:
+            matched.extend(room_entries)
+        if global_entries and room_entries:
+            matched.sort(key=lambda e: e.priority)
+
+        handler_tasks = [
+            asyncio.create_task(self._run_entry(entry, event))
+            for entry in matched
+        ]
+        results = await asyncio.gather(*handler_tasks, return_exceptions=True)
+        for result in results:
+            if isinstance(result, Exception):
+                logger.error(f"事件处理器执行失败 ({worker_name}): {result}")
+            elif result:
+                await self._dispatch_return_events(result)
+
+    async def _run_entry(self, entry: _HandlerEntry, event: AsyncEvent):
+        if entry.is_coro:
+            return await entry.handler(event)
+        return await self._run_sync_handler(entry.handler, event)
+
+    async def _run_sync_handler(self, handler: Callable, event: AsyncEvent):
+        result = await run_blocking(handler, event, executor=self.thread_pool)
+        if inspect.isawaitable(result):
+            return await result
+        return result
 
     async def _run_handler(self, handler: Callable, event: AsyncEvent):
         """运行单个事件处理器，统一支持同步、异步和返回 awaitable 的处理器。"""
         if asyncio.iscoroutinefunction(handler):
             return await handler(event)
+        return await self._run_sync_handler(handler, event)
 
-        result = await run_blocking(handler, event, executor=self.thread_pool)
-        if inspect.isawaitable(result):
-            return await result
-        return result
-    
     async def send_event(self, event: AsyncEvent):
         """发送事件到异步队列"""
         if not self.running:
-            # 管理器未运行时忽略事件是正常情况，不需要频繁debug日志
             return
-            
+
         try:
-            # 非阻塞入队，避免高负载下发送方被无限挂起并放大内存占用。
             self.event_queue.put_nowait(event)
             self.stats['queue_size'] = self.event_queue.qsize()
-            
         except asyncio.QueueFull:
-            # 高优先级事件短暂等待一次；低优先级事件直接丢弃，保护常驻内存。
             if event.priority <= 1:
                 try:
                     await asyncio.wait_for(self.event_queue.put(event), timeout=0.1)
@@ -309,99 +347,71 @@ class AsyncEventManager:
             self.stats['events_failed'] += 1
             self.stats['events_dropped'] += 1
             logger.warning(f"异步事件队列饱和，丢弃事件: {event.type_}")
-    
+
     def register_handler(self, event_type: str, handler: Callable, priority: int = 0,
                          room_id: Optional[str] = None):
-        """注册事件处理器"""
-        if event_type not in self.handlers:
-            self.handlers[event_type] = []
-
+        """注册事件处理器（不修改函数对象属性，按 room_id 分桶实现 O(1) 派发）。"""
         scoped_room_id = str(room_id) if room_id is not None else None
-        
-        # 检查是否是bound method，如果是则包装它
-        if hasattr(handler, '__self__') and hasattr(handler, '__func__'):
-            # 这是一个bound method，需要包装
-            original_handler = handler
-            
-            if asyncio.iscoroutinefunction(handler):
-                async def wrapper(*args, **kwargs):
-                    return await original_handler(*args, **kwargs)
-            else:
-                def wrapper(*args, **kwargs):
-                    return original_handler(*args, **kwargs)
-            
-            wrapper.__name__ = getattr(handler, '__name__', str(handler))
-            wrapper._priority = priority
-            wrapper._room_id = scoped_room_id
-            wrapper._original_handler = original_handler
-            actual_handler = wrapper
+        entry = _HandlerEntry(
+            priority=priority,
+            room_id=scoped_room_id,
+            handler=handler,
+            is_coro=asyncio.iscoroutinefunction(handler),
+        )
+
+        if scoped_room_id is None:
+            bucket = self._global_handlers.setdefault(event_type, [])
+            _insert_sorted(bucket, entry)
         else:
-            # 普通函数或已经可以设置属性的对象
-            try:
-                handler._priority = priority
-                handler._room_id = scoped_room_id
-                actual_handler = handler
-            except AttributeError:
-                # 如果仍然无法设置属性，也包装一下
-                if asyncio.iscoroutinefunction(handler):
-                    async def wrapper(*args, **kwargs):
-                        return await handler(*args, **kwargs)
-                else:
-                    def wrapper(*args, **kwargs):
-                        return handler(*args, **kwargs)
-                
-                wrapper.__name__ = getattr(handler, '__name__', str(handler))
-                wrapper._priority = priority
-                wrapper._room_id = scoped_room_id
-                wrapper._original_handler = handler
-                actual_handler = wrapper
-        
-        # 按优先级插入
-        handlers_list = self.handlers[event_type]
-        inserted = False
-        for i, existing_handler in enumerate(handlers_list):
-            existing_priority = getattr(existing_handler, '_priority', 0)
-            if existing_priority > priority:
-                handlers_list.insert(i, actual_handler)
-                inserted = True
-                break
-        
-        if not inserted:
-            handlers_list.append(actual_handler)
-        
-        # 精简启动时频繁的debug日志：处理器注册在info级别已有总体报告
-        return actual_handler
-    
-    def unregister_handler(self, event_type: str, handler: Callable):
-        """注销事件处理器"""
-        if event_type in self.handlers:
-            # 首先尝试直接移除
-            try:
-                self.handlers[event_type].remove(handler)
-                if not self.handlers[event_type]:
-                    del self.handlers[event_type]
-                return
-            except ValueError:
-                pass
-            
-            # 如果直接移除失败，检查是否是包装的处理器
-            handlers_to_remove = []
-            for registered_handler in self.handlers[event_type]:
-                if hasattr(registered_handler, '_original_handler'):
-                    if registered_handler._original_handler == handler:
-                        handlers_to_remove.append(registered_handler)
-            
-            # 移除找到的包装处理器
-            for wrapped_handler in handlers_to_remove:
-                try:
-                    self.handlers[event_type].remove(wrapped_handler)
-                except ValueError:
-                    pass
-            
-            # 如果列表为空，删除该事件类型
-            if not self.handlers[event_type]:
-                del self.handlers[event_type]
-    
+            room_map = self._room_handlers.setdefault(event_type, {})
+            bucket = room_map.setdefault(scoped_room_id, [])
+            _insert_sorted(bucket, entry)
+
+        self._handlers_count += 1
+        return handler
+
+    def unregister_handler(self, event_type: str, handler: Callable,
+                           room_id: Optional[str] = None):
+        """注销事件处理器。指定 room_id 时 O(1) 定位，未指定时同时清理全局与房间桶。"""
+        removed = 0
+
+        if room_id is None:
+            global_bucket = self._global_handlers.get(event_type)
+            if global_bucket:
+                before = len(global_bucket)
+                global_bucket[:] = [e for e in global_bucket if e.handler != handler]
+                removed += before - len(global_bucket)
+                if not global_bucket:
+                    del self._global_handlers[event_type]
+
+            room_map = self._room_handlers.get(event_type)
+            if room_map:
+                empty_rooms = []
+                for rid, bucket in room_map.items():
+                    before = len(bucket)
+                    bucket[:] = [e for e in bucket if e.handler != handler]
+                    removed += before - len(bucket)
+                    if not bucket:
+                        empty_rooms.append(rid)
+                for rid in empty_rooms:
+                    del room_map[rid]
+                if not room_map:
+                    del self._room_handlers[event_type]
+        else:
+            scoped_room_id = str(room_id)
+            room_map = self._room_handlers.get(event_type)
+            if room_map and scoped_room_id in room_map:
+                bucket = room_map[scoped_room_id]
+                before = len(bucket)
+                bucket[:] = [e for e in bucket if e.handler != handler]
+                removed += before - len(bucket)
+                if not bucket:
+                    del room_map[scoped_room_id]
+                if not room_map:
+                    del self._room_handlers[event_type]
+
+        self._handlers_count = max(0, self._handlers_count - removed)
+
     def register(self, event_type: str, priority: int = 0,
                  handler_priority: Optional[int] = None,
                  room_id: Optional[str] = None):
@@ -413,17 +423,16 @@ class AsyncEventManager:
                 event_type,
                 func,
                 priority=actual_priority,
-                room_id=room_id
+                room_id=room_id,
             )
-        
+
         return decorator
-    
+
     async def _stats_reporter(self):
         """定期报告性能统计"""
         while self.running:
             try:
-                await asyncio.sleep(300)  # 每5分钟报告一次，减少日志频率
-                
+                await asyncio.sleep(300)
                 if self.stats['events_processed'] > 0:
                     logger.info(
                         f"异步事件统计 - "
@@ -432,30 +441,25 @@ class AsyncEventManager:
                         f"队列大小: {self.stats['queue_size']}, "
                         f"平均处理时间: {self.stats['average_processing_time']:.3f}s"
                     )
-                    
-                    # 性能警告
                     if self.stats['queue_size'] > 1000:
                         logger.warning(f"异步事件队列积压严重: {self.stats['queue_size']}")
-                    
                     if self.stats['average_processing_time'] > 1.0:
                         logger.warning(f"事件处理平均耗时过高: {self.stats['average_processing_time']:.3f}s")
-                    
             except asyncio.CancelledError:
                 break
             except Exception as e:
                 logger.error(f"统计报告失败: {e}")
-    
+
     def get_stats(self) -> Dict[str, Any]:
         """获取当前统计信息"""
         return {
             **self.stats,
             'queue_size': self.event_queue.qsize(),
             'worker_count': len(self.worker_tasks),
-            'handlers_count': sum(len(handlers) for handlers in self.handlers.values())
+            'handlers_count': self._handlers_count,
         }
 
 
-# 事件类型定义 - 保持与原有系统兼容
 class AsyncEventType:
     """异步事件类型定义"""
     EVENT_CHECK_STATUS = "check-status"
@@ -471,8 +475,7 @@ class AsyncEventType:
     EVENT_UPLOAD_BILI_COMPLETED = "upload-bili-completed"
     EVENT_UPLOAD = "upload"
     EVENT_UPLOAD_COMPLETED = "upload-completed"
-    
-    # 新增批量处理事件
+
     EVENT_BATCH_CHECK_STATUS = "batch-check-status"
     EVENT_BATCH_UPDATE_DB = "batch-update-db"
     EVENT_BATCH_DOWNLOAD_ASSETS = "batch-download-assets"
@@ -480,44 +483,3 @@ class AsyncEventType:
 
 # 全局异步事件管理器实例
 async_event_manager = AsyncEventManager(worker_count=6, queue_size=10000)
-
-
-# 向后兼容适配器
-class AsyncEventAdapter:
-    """适配器：让旧的同步事件系统能够使用新的异步事件管理器"""
-    
-    def __init__(self, async_manager: AsyncEventManager):
-        self.async_manager = async_manager
-        self._loop = None
-    
-    def send(self, event):
-        """同步发送事件的兼容接口"""
-        if hasattr(event, 'type_'):
-            # 保留原有优先级设置
-            priority = getattr(event, 'priority', 0)
-            async_event = AsyncEvent(
-                event.type_, 
-                event.args, 
-                getattr(event, 'data', {}),
-                room_id=getattr(event, 'room_id', None),
-                priority=priority
-            )
-        else:
-            # 兼容旧的事件格式
-            async_event = AsyncEvent(str(event), (), {})
-        
-        # 在新线程中创建事件循环或使用现有循环
-        try:
-            loop = asyncio.get_running_loop()
-            # 如果在异步上下文中，直接创建任务
-            asyncio.create_task(self.async_manager.send_event(async_event))
-        except RuntimeError:
-            # 如果不在异步上下文中，使用call_soon_threadsafe
-            if self._loop and not self._loop.is_closed():
-                self._loop.call_soon_threadsafe(
-                    lambda: asyncio.create_task(self.async_manager.send_event(async_event))
-                )
-    
-    def set_loop(self, loop):
-        """设置事件循环引用"""
-        self._loop = loop

@@ -135,14 +135,7 @@ class DB:
         cls._ensure_submission_task_publish_schema()
         SubmissionTask.create_table(safe=True)
         ClipTask.create_table(safe=True)
-        cls._ensure_record_file_schema()
-        cls._ensure_live_room_schema()
-        cls._ensure_live_room_bili_template_ids_schema()
-        cls._ensure_live_room_douyin_template_ids_schema()
-        cls._ensure_live_room_cover_schema()
-        cls._ensure_live_room_upower_schema()
-        cls._ensure_bili_account_schema()
-        cls._ensure_clip_task_schema()
+        cls._ensure_legacy_columns()
         cls.recover_interrupted_submission_tasks()
         cls.recover_interrupted_clip_tasks()
         # 兼容已有库：补建 (live_room_id, begin_time) 复合索引（create_table 的 safe=True
@@ -150,141 +143,47 @@ class DB:
         threading.Thread(target=cls._ensure_record_file_index, daemon=True, name='recordfile-index').start()
 
     @classmethod
-    def _ensure_record_file_schema(cls):
-        """兼容旧库：补齐 RecordFile 录制状态字段，并允许 end_time 在录制中为空。"""
-        table = RecordFile._meta.table_name
-        try:
-            with db.atomic():
-                db.execute_sql(
-                    f'ALTER TABLE "{table}" '
-                    f"ADD COLUMN IF NOT EXISTS status VARCHAR(32) NOT NULL DEFAULT '{RECORD_FILE_STATUS_COMPLETED}'"
-                )
-                db.execute_sql(
-                    f'ALTER TABLE "{table}" '
-                    'ADD COLUMN IF NOT EXISTS duration_seconds INTEGER NOT NULL DEFAULT 0'
-                )
-                db.execute_sql(f'ALTER TABLE "{table}" ALTER COLUMN end_time DROP NOT NULL')
-            logger.info('RecordFile 录制状态字段就绪')
-        except Exception:
-            logger.warning(
-                '补齐 RecordFile 录制状态字段失败，正在录制文件可能无法进入文件管理列表',
-                exc_info=True,
-            )
+    def _ensure_legacy_columns(cls):
+        """兼容旧库：统一声明式补齐历史新增列与约束迁移，替代多段重复 DDL 样板。"""
+        rf_table = RecordFile._meta.table_name
+        room_table = LiveRoom._meta.table_name
+        bili_table = BiliAccount._meta.table_name
+        clip_table = ClipTask._meta.table_name
 
-    @classmethod
-    def _ensure_live_room_schema(cls):
-        """兼容旧库：补齐 LiveRoom 自动舞蹈切片 / 只投稿切片（B站+网盘共用）开关列。"""
-        table = LiveRoom._meta.table_name
-        try:
-            with db.atomic():
-                db.execute_sql(
-                    f'ALTER TABLE "{table}" '
-                    'ADD COLUMN IF NOT EXISTS auto_dance_clip INTEGER NOT NULL DEFAULT 0'
-                )
-                db.execute_sql(
-                    f'ALTER TABLE "{table}" '
-                    'ADD COLUMN IF NOT EXISTS bili_upload_clips_only INTEGER NOT NULL DEFAULT 0'
-                )
-            logger.info('LiveRoom 自动舞蹈切片字段就绪')
-        except Exception:
-            logger.warning('补齐 LiveRoom 自动舞蹈切片字段失败', exc_info=True)
+        migrations = (
+            ('RecordFile 录制状态字段', (
+                f'ALTER TABLE "{rf_table}" ADD COLUMN IF NOT EXISTS status VARCHAR(32) NOT NULL DEFAULT \'{RECORD_FILE_STATUS_COMPLETED}\'',
+                f'ALTER TABLE "{rf_table}" ADD COLUMN IF NOT EXISTS duration_seconds INTEGER NOT NULL DEFAULT 0',
+                f'ALTER TABLE "{rf_table}" ALTER COLUMN end_time DROP NOT NULL',
+            )),
+            ('LiveRoom 扩展字段', (
+                f'ALTER TABLE "{room_table}" ADD COLUMN IF NOT EXISTS auto_dance_clip INTEGER NOT NULL DEFAULT 0',
+                f'ALTER TABLE "{room_table}" ADD COLUMN IF NOT EXISTS bili_upload_clips_only INTEGER NOT NULL DEFAULT 0',
+                f'ALTER TABLE "{room_table}" ADD COLUMN IF NOT EXISTS bili_upload_template_ids JSON',
+                f'UPDATE "{room_table}" SET bili_upload_template_ids = json_build_array(bili_upload_template_id) '
+                f'WHERE bili_upload_template_id IS NOT NULL AND bili_upload_template_ids IS NULL',
+                f'ALTER TABLE "{room_table}" ADD COLUMN IF NOT EXISTS douyin_upload_template_ids JSON',
+                f'ALTER TABLE "{room_table}" ADD COLUMN IF NOT EXISTS cover_mode VARCHAR(16)',
+                f'ALTER TABLE "{room_table}" ADD COLUMN IF NOT EXISTS custom_cover_path VARCHAR(255)',
+                f'ALTER TABLE "{room_table}" ADD COLUMN IF NOT EXISTS bili_upower_enabled INTEGER NOT NULL DEFAULT 0',
+            )),
+            ('BiliAccount 片头与充电字段', (
+                f'ALTER TABLE "{bili_table}" ADD COLUMN IF NOT EXISTS intro_video_path VARCHAR(255)',
+                f'ALTER TABLE "{bili_table}" ADD COLUMN IF NOT EXISTS upower_level_id VARCHAR(64)',
+            )),
+            ('ClipTask 任务来源字段', (
+                f'ALTER TABLE "{clip_table}" ADD COLUMN IF NOT EXISTS source VARCHAR(16) NOT NULL DEFAULT \'MANUAL\'',
+            )),
+        )
 
-    @classmethod
-    def _ensure_live_room_bili_template_ids_schema(cls):
-        """兼容旧库：补齐 LiveRoom 多投稿模板列表列，并从旧单模板列回填。"""
-        table = LiveRoom._meta.table_name
-        try:
-            with db.atomic():
-                db.execute_sql(
-                    f'ALTER TABLE "{table}" '
-                    'ADD COLUMN IF NOT EXISTS bili_upload_template_ids JSON'
-                )
-                db.execute_sql(
-                    f'UPDATE "{table}" '
-                    'SET bili_upload_template_ids = json_build_array(bili_upload_template_id) '
-                    'WHERE bili_upload_template_id IS NOT NULL AND bili_upload_template_ids IS NULL'
-                )
-            logger.info('LiveRoom 多投稿模板字段就绪')
-        except Exception:
-            logger.warning('补齐 LiveRoom 多投稿模板字段失败', exc_info=True)
-
-    @classmethod
-    def _ensure_live_room_douyin_template_ids_schema(cls):
-        """兼容旧库：补齐 LiveRoom 抖音投稿模板列表列（新字段，无需回填）。"""
-        table = LiveRoom._meta.table_name
-        try:
-            with db.atomic():
-                db.execute_sql(
-                    f'ALTER TABLE "{table}" '
-                    'ADD COLUMN IF NOT EXISTS douyin_upload_template_ids JSON'
-                )
-            logger.info('LiveRoom 抖音投稿模板字段就绪')
-        except Exception:
-            logger.warning('补齐 LiveRoom 抖音投稿模板字段失败', exc_info=True)
-
-    @classmethod
-    def _ensure_live_room_cover_schema(cls):
-        """兼容旧库：补齐 LiveRoom B站投稿封面设置列（新字段，无需回填）。"""
-        table = LiveRoom._meta.table_name
-        try:
-            with db.atomic():
-                db.execute_sql(
-                    f'ALTER TABLE "{table}" '
-                    'ADD COLUMN IF NOT EXISTS cover_mode VARCHAR(16)'
-                )
-                db.execute_sql(
-                    f'ALTER TABLE "{table}" '
-                    'ADD COLUMN IF NOT EXISTS custom_cover_path VARCHAR(255)'
-                )
-            logger.info('LiveRoom 投稿封面字段就绪')
-        except Exception:
-            logger.warning('补齐 LiveRoom 投稿封面字段失败', exc_info=True)
-
-    @classmethod
-    def _ensure_live_room_upower_schema(cls):
-        """兼容旧库：补齐 LiveRoom 充电投稿开关列。"""
-        table = LiveRoom._meta.table_name
-        try:
-            with db.atomic():
-                db.execute_sql(
-                    f'ALTER TABLE "{table}" '
-                    'ADD COLUMN IF NOT EXISTS bili_upower_enabled INTEGER NOT NULL DEFAULT 0'
-                )
-            logger.info('LiveRoom 充电投稿开关字段就绪')
-        except Exception:
-            logger.warning('补齐 LiveRoom 充电投稿开关字段失败', exc_info=True)
-
-    @classmethod
-    def _ensure_bili_account_schema(cls):
-        """兼容旧库：补齐 BiliAccount 片头视频列和充电档位列。"""
-        table = BiliAccount._meta.table_name
-        try:
-            with db.atomic():
-                db.execute_sql(
-                    f'ALTER TABLE "{table}" '
-                    'ADD COLUMN IF NOT EXISTS intro_video_path VARCHAR(255)'
-                )
-                db.execute_sql(
-                    f'ALTER TABLE "{table}" '
-                    'ADD COLUMN IF NOT EXISTS upower_level_id VARCHAR(64)'
-                )
-            logger.info('BiliAccount 片头字段就绪')
-        except Exception:
-            logger.warning('补齐 BiliAccount 片头字段失败', exc_info=True)
-
-    @classmethod
-    def _ensure_clip_task_schema(cls):
-        """兼容旧库：补齐 ClipTask 任务来源列。"""
-        table = ClipTask._meta.table_name
-        try:
-            with db.atomic():
-                db.execute_sql(
-                    f'ALTER TABLE "{table}" '
-                    "ADD COLUMN IF NOT EXISTS source VARCHAR(16) NOT NULL DEFAULT 'MANUAL'"
-                )
-            logger.info('ClipTask 任务来源字段就绪')
-        except Exception:
-            logger.warning('补齐 ClipTask 任务来源字段失败', exc_info=True)
+        for label, statements in migrations:
+            try:
+                with db.atomic():
+                    for sql in statements:
+                        db.execute_sql(sql)
+                logger.info('%s就绪', label)
+            except Exception:
+                logger.warning('补齐%s失败', label, exc_info=True)
 
     @classmethod
     def _ensure_submission_task_publish_schema(cls):
@@ -393,29 +292,31 @@ class DB:
         return result
 
     @classmethod
-    def _remove_template_from_rooms(cls, template_id):
-        """删除模板后，从所有房间的多模板列表中剔除残留id，并把旧单模板列同步为列表首元素。
-
-        失败仅告警，不阻塞模板删除；运行时加载也会跳过失效id（见 get_bili_templates_with_accounts）。
-        """
+    def _remove_template_id_from_rooms(cls, list_col, template_id, sync_single_col=None):
+        """删除模板后，从所有房间的多模板 JSON 列表中剔除残留 id；可选同步旧单模板列。"""
         table = LiveRoom._meta.table_name
         try:
             tid = int(template_id)
             with db.atomic():
                 db.execute_sql(
-                    f'UPDATE "{table}" SET bili_upload_template_ids = COALESCE('
-                    f"(SELECT json_agg(e) FROM json_array_elements(bili_upload_template_ids) e "
+                    f'UPDATE "{table}" SET {list_col} = COALESCE('
+                    f"(SELECT json_agg(e) FROM json_array_elements({list_col}) e "
                     f"WHERE (e #>> '{{}}')::int != {tid}), '[]'::json) "
-                    f'WHERE bili_upload_template_ids IS NOT NULL '
-                    f'AND bili_upload_template_ids::jsonb @> to_jsonb({tid})'
+                    f'WHERE {list_col} IS NOT NULL '
+                    f'AND {list_col}::jsonb @> to_jsonb({tid})'
                 )
-                db.execute_sql(
-                    f'UPDATE "{table}" '
-                    f"SET bili_upload_template_id = (bili_upload_template_ids #>> '{{0}}')::int "
-                    f'WHERE bili_upload_template_ids IS NOT NULL'
-                )
+                if sync_single_col:
+                    db.execute_sql(
+                        f'UPDATE "{table}" '
+                        f"SET {sync_single_col} = ({list_col} #>> '{{0}}')::int "
+                        f'WHERE {list_col} IS NOT NULL'
+                    )
         except Exception:
-            logger.warning(f'清理房间中残留的投稿模板id失败: template_id={template_id}', exc_info=True)
+            logger.warning('清理房间中残留的投稿模板id失败: col=%s template_id=%s', list_col, template_id, exc_info=True)
+
+    @classmethod
+    def _remove_template_from_rooms(cls, template_id):
+        cls._remove_template_id_from_rooms('bili_upload_template_ids', template_id, 'bili_upload_template_id')
 
     @classmethod
     def update_bili_upload_template(cls, data):
@@ -511,20 +412,7 @@ class DB:
 
     @classmethod
     def _remove_douyin_template_from_rooms(cls, template_id):
-        """删除抖音模板后，从所有房间的抖音模板列表中剔除残留id。失败仅告警，不阻塞删除。"""
-        table = LiveRoom._meta.table_name
-        try:
-            tid = int(template_id)
-            with db.atomic():
-                db.execute_sql(
-                    f'UPDATE "{table}" SET douyin_upload_template_ids = COALESCE('
-                    f"(SELECT json_agg(e) FROM json_array_elements(douyin_upload_template_ids) e "
-                    f"WHERE (e #>> '{{}}')::int != {tid}), '[]'::json) "
-                    f'WHERE douyin_upload_template_ids IS NOT NULL '
-                    f'AND douyin_upload_template_ids::jsonb @> to_jsonb({tid})'
-                )
-        except Exception:
-            logger.warning(f'清理房间中残留的抖音投稿模板id失败: template_id={template_id}', exc_info=True)
+        cls._remove_template_id_from_rooms('douyin_upload_template_ids', template_id)
 
     @classmethod
     def list_douyin_upload_template(cls):
@@ -802,102 +690,190 @@ class DB:
 
         return completed
 
+    @staticmethod
+    def _apply_record_file_filters(query, filters):
+        filters = filters or {}
+        if filters.get('live_room_id') is not None:
+            query = query.where(RecordFile.live_room_id == filters['live_room_id'])
+
+        date_str = (filters.get('date') or '').strip()
+        if date_str:
+            try:
+                day = datetime.strptime(date_str, '%Y-%m-%d')
+                day_start = datetime(day.year, day.month, day.day)
+                day_end = day_start + timedelta(days=1)
+                query = query.where(
+                    (RecordFile.begin_time >= day_start) & (RecordFile.begin_time < day_end)
+                )
+            except ValueError:
+                pass
+
+        room_name = (filters.get('room_name') or '').strip()
+        platform = (filters.get('platform') or '').strip()
+        keyword = (filters.get('keyword') or '').strip()
+        if room_name or platform or keyword:
+            query = query.join(
+                LiveRoom, JOIN.LEFT_OUTER, on=(RecordFile.live_room_id == LiveRoom.id)
+            )
+            if room_name:
+                query = query.where(LiveRoom.room_name.contains(room_name))
+            if platform:
+                query = query.where(LiveRoom.room_platform == platform)
+            if keyword:
+                query = query.where(
+                    RecordFile.video.contains(keyword) | LiveRoom.room_name.contains(keyword)
+                )
+        return query
+
+    @classmethod
+    def _enrich_record_file_dicts(cls, records):
+        """批量回填 room_name/room_platform/_video_real/duration_seconds（按目录缓存 realpath 减少系统调用）。"""
+        if not records:
+            return records
+
+        room_ids = {r['live_room_id'] for r in records if r.get('live_room_id') is not None}
+        room_map = {}
+        if room_ids:
+            for rid, rname, rplat in (
+                LiveRoom
+                .select(LiveRoom.id, LiveRoom.room_name, LiveRoom.room_platform)
+                .where(LiveRoom.id.in_(list(room_ids)))
+                .tuples()
+            ):
+                room_map[rid] = (rname, rplat)
+
+        dir_real_cache = {}
+        now = datetime.now()
+        for record in records:
+            rinfo = room_map.get(record.get('live_room_id'))
+            record_status = record.get('status') or RECORD_FILE_STATUS_COMPLETED
+            record['room_name'] = rinfo[0] if rinfo else None
+            record['room_platform'] = rinfo[1] if rinfo else None
+
+            video = record.get('video') or ''
+            if video:
+                dname, fname = os.path.split(video)
+                if dname:
+                    dreal = dir_real_cache.get(dname)
+                    if dreal is None:
+                        dreal = os.path.realpath(dname)
+                        dir_real_cache[dname] = dreal
+                    candidate = os.path.join(dreal, fname)
+                    record['_video_real'] = os.path.realpath(candidate) if os.path.islink(candidate) else candidate
+                else:
+                    record['_video_real'] = os.path.realpath(video)
+            else:
+                record['_video_real'] = ''
+
+            record['status'] = record_status
+            begin_time = record.get('begin_time')
+            end_time = record.get('end_time') if record_status != RECORD_FILE_STATUS_RECORDING else now
+            record['duration_seconds'] = cls._record_duration_seconds(begin_time, end_time)
+
+        return records
+
+    @classmethod
+    def iter_record_file_scan_rows(cls, filters=None, include_begin_time=True, chunk_size=500):
+        """流式直出底层游标元组，按批 fetchmany 避免全表路径字符串常驻内存。"""
+        with db.connection_context():
+            if include_begin_time:
+                cols = (
+                    RecordFile.id,
+                    RecordFile.live_room_id,
+                    RecordFile.begin_time,
+                    RecordFile.video,
+                    RecordFile.status,
+                )
+            else:
+                cols = (
+                    RecordFile.id,
+                    RecordFile.video,
+                    RecordFile.status,
+                )
+            query = cls._apply_record_file_filters(RecordFile.select(*cols), filters)
+            query = query.order_by(RecordFile.begin_time.desc())
+            sql, params = query.sql()
+            cursor = db.execute_sql(sql, params)
+            while True:
+                batch = cursor.fetchmany(chunk_size)
+                if not batch:
+                    break
+                for row in batch:
+                    yield row
+
+    @classmethod
+    def list_record_file_scan_rows(cls, filters=None, include_begin_time=True):
+        return list(cls.iter_record_file_scan_rows(filters=filters, include_begin_time=include_begin_time))
+
+    @classmethod
+    def get_record_files_by_ids(cls, record_ids):
+        """按给定 id 顺序批量加载完整 RecordFile 字典（仅用于单页结果，2 次 IN 查询）。"""
+        if not record_ids:
+            return []
+        with db.connection_context():
+            by_id = {
+                row['id']: row
+                for row in RecordFile.select().where(RecordFile.id.in_(list(record_ids))).dicts()
+            }
+            ordered = [by_id[rid] for rid in record_ids if rid in by_id]
+            return cls._enrich_record_file_dicts(ordered)
+
     @classmethod
     def list_record_file(cls, filters=None, page=None, page_size=None):
         """查询录像文件记录（纯数据库驱动，过滤+排序+分页全部下推 SQL）。
 
-        列表不再做全盘 os.walk 合并磁盘文件（曾导致请求挂死）。磁盘信息（exists/size/mtime）
-        由 Web 层仅对本页结果逐个 stat 补齐。exists 过滤无法在 SQL 表达（依赖磁盘），
-        也由 Web 层对本页处理；配合定期清理死记录，DB 行≈磁盘文件，分页 total 仍近似准确。
-
-        支持 filters：live_room_id（精确）、date（YYYY-MM-DD，按 begin_time 日期）、
-        room_name（LiveRoom.room_name 模糊）、platform（LiveRoom.room_platform 精确）、
-        keyword（video 路径或 room_name 模糊）。room_name/platform/keyword 经 LEFT JOIN LiveRoom。
         返回 (records, total)，total 为匹配的数据库记录总数（分页前）。
         """
-        filters = filters or {}
         with db.connection_context():
-            query = RecordFile.select()
-            if filters.get('live_room_id') is not None:
-                query = query.where(RecordFile.live_room_id == filters['live_room_id'])
-
-            date_str = (filters.get('date') or '').strip()
-            if date_str:
-                try:
-                    day = datetime.strptime(date_str, '%Y-%m-%d')
-                    day_start = datetime(day.year, day.month, day.day)
-                    day_end = day_start + timedelta(days=1)
-                    query = query.where(
-                        (RecordFile.begin_time >= day_start) & (RecordFile.begin_time < day_end)
-                    )
-                except ValueError:
-                    pass
-
-            room_name = (filters.get('room_name') or '').strip()
-            platform = (filters.get('platform') or '').strip()
-            keyword = (filters.get('keyword') or '').strip()
-            # room_name / platform / keyword(房间名) 需要关联 LiveRoom
-            if room_name or platform or keyword:
-                query = query.join(
-                    LiveRoom, JOIN.LEFT_OUTER, on=(RecordFile.live_room_id == LiveRoom.id)
-                )
-                if room_name:
-                    query = query.where(LiveRoom.room_name.contains(room_name))
-                if platform:
-                    query = query.where(LiveRoom.room_platform == platform)
-                if keyword:
-                    query = query.where(
-                        RecordFile.video.contains(keyword) | LiveRoom.room_name.contains(keyword)
-                    )
-
-            total = query.count()
-            query = query.order_by(RecordFile.begin_time.desc())
+            query = cls._apply_record_file_filters(RecordFile.select(), filters)
             if page and page_size:
-                query = query.paginate(page, page_size)
+                total = query.count()
+                query = query.order_by(RecordFile.begin_time.desc()).paginate(page, page_size)
+                records = list(query.dicts())
+            else:
+                query = query.order_by(RecordFile.begin_time.desc())
+                records = list(query.dicts())
+                total = len(records)
 
-            records = [model_to_dict(rf) for rf in query]
-
-            room_ids = {r['live_room_id'] for r in records if r.get('live_room_id') is not None}
-            room_map = {}
-            if room_ids:
-                for room in LiveRoom.select().where(LiveRoom.id.in_(list(room_ids))):
-                    room_map[room.id] = model_to_dict(room)
-
-            for record in records:
-                room = room_map.get(record.get('live_room_id')) or {}
-                record_status = record.get('status') or RECORD_FILE_STATUS_COMPLETED
-                record['room_name'] = room.get('room_name')
-                record['room_platform'] = room.get('room_platform')
-                record['_video_real'] = os.path.realpath(record.get('video') or '')
-                record['status'] = record_status
-                record['duration_seconds'] = cls._record_duration_seconds(
-                    record.get('begin_time'),
-                    record.get('end_time') if record_status != RECORD_FILE_STATUS_RECORDING else None,
-                )
-
+            cls._enrich_record_file_dicts(records)
             return records, total
+
+    @classmethod
+    def list_room_summary_skeleton(cls):
+        """仅加载直播间基础汇总骨架（不执行 RecordFile GROUP BY），供 exists_only=True 快速聚合。"""
+        with db.connection_context():
+            return [
+                {
+                    'live_room_id': rid,
+                    'room_name': rname,
+                    'room_platform': rplat,
+                    'room_owner': rowner,
+                    'room_url': rurl,
+                    'live_state': lstate,
+                    'file_count': 0,
+                    'last_begin_time': None,
+                }
+                for rid, rname, rplat, rowner, rurl, lstate in (
+                    LiveRoom
+                    .select(
+                        LiveRoom.id, LiveRoom.room_name, LiveRoom.room_platform,
+                        LiveRoom.room_owner, LiveRoom.room_url, LiveRoom.live_state,
+                    )
+                    .order_by(
+                        LiveRoom.live_state.desc(),
+                        LiveRoom.last_living_time.desc(),
+                        LiveRoom.id.asc(),
+                    )
+                    .tuples()
+                )
+            ]
 
     @classmethod
     def list_record_file_room_summary(cls):
         """按直播间汇总录像文件数量，用于文件管理页的直播间维度入口。"""
         with db.connection_context():
-            summary_map = {}
-            rooms = LiveRoom.select().order_by(
-                LiveRoom.live_state.desc(),
-                LiveRoom.last_living_time.desc(),
-                LiveRoom.id.asc(),
-            )
-            for room in rooms:
-                summary_map[room.id] = {
-                    'live_room_id': room.id,
-                    'room_name': room.room_name,
-                    'room_platform': room.room_platform,
-                    'room_owner': room.room_owner,
-                    'room_url': room.room_url,
-                    'live_state': room.live_state,
-                    'file_count': 0,
-                    'last_begin_time': None,
-                }
+            summary_list = cls.list_room_summary_skeleton()
+            summary_map = {item['live_room_id']: item for item in summary_list}
 
             rows = (
                 RecordFile.select(
@@ -929,7 +905,7 @@ class DB:
                 target['file_count'] = row.get('file_count') or 0
                 target['last_begin_time'] = row.get('last_begin_time')
 
-            return list(summary_map.values()) + orphaned
+            return summary_list + orphaned
 
     @classmethod
     def delete_record_files_under_path(cls, path_prefix):
@@ -1169,11 +1145,8 @@ class DB:
     def _merge_record_files_upload_info(cls, record_file_ids, extra):
         if not record_file_ids or not extra:
             return
-        for rid in record_file_ids:
-            try:
-                rec = RecordFile.get_by_id(rid)
-            except RecordFile.DoesNotExist:
-                continue
+        records = list(RecordFile.select().where(RecordFile.id.in_(list(record_file_ids))))
+        for rec in records:
             info = rec.upload_info if isinstance(rec.upload_info, dict) else {}
             rec.upload_info = {**info, **extra}
             rec.save()
@@ -1469,50 +1442,84 @@ class DB:
             return model_to_dict(RecordFile.get_by_id(row_id))
 
     @classmethod
+    def _get_template_with_account(cls, template_model, account_model, account_id_attr, account_key, template_id):
+        with db.connection_context():
+            template = template_model.get_by_id(template_id)
+            account_id = getattr(template, account_id_attr, None)
+            if account_id is None:
+                raise ValueError(f'{template_model._meta.table_name} has no {account_id_attr}')
+            account = account_model.get_by_id(account_id)
+            template_info = model_to_dict(template)
+            template_info[account_key] = model_to_dict(account)
+            return template_info
+
+    @classmethod
+    def _get_templates_with_accounts(cls, template_model, account_model, account_id_attr, account_key, template_ids, label):
+        """2 次 IN 查询批量加载模板与绑定账号，保序并跳过单个失效条目。"""
+        ids = list(template_ids or [])
+        if not ids:
+            return []
+        with db.connection_context():
+            tpl_map = {
+                row['id']: row
+                for row in template_model.select().where(template_model.id.in_(ids)).dicts()
+            }
+            account_ids = {
+                row[account_id_attr]
+                for row in tpl_map.values()
+                if row.get(account_id_attr) is not None
+            }
+            acc_map = (
+                {
+                    row['id']: row
+                    for row in account_model.select().where(account_model.id.in_(list(account_ids))).dicts()
+                }
+                if account_ids else {}
+            )
+
+        templates = []
+        for tid in ids:
+            tpl = tpl_map.get(tid)
+            if not tpl:
+                logger.warning('加载%s失败（模板不存在），已跳过: template_id=%s', label, tid)
+                continue
+            acc_id = tpl.get(account_id_attr)
+            acc = acc_map.get(acc_id) if acc_id is not None else None
+            if acc is None:
+                logger.warning('加载%s失败（绑定账号无效），已跳过: template_id=%s', label, tid)
+                continue
+            item = dict(tpl)
+            item[account_key] = dict(acc)
+            templates.append(item)
+        return templates
+
+    @classmethod
     def get_bili_template_with_account(cls, template_id):
         """加载投稿模板及其绑定的账号，返回附带 bili_account 的模板字典。"""
-        with db.connection_context():
-            template = BiliUploadTemplate.get_by_id(template_id)
-            if template.bili_account_id is None:
-                raise ValueError('bili_upload_template has no bili_account_id')
-            account = BiliAccount.get_by_id(template.bili_account_id)
-            template_info = model_to_dict(template)
-            template_info['bili_account'] = model_to_dict(account)
-            return template_info
+        return cls._get_template_with_account(
+            BiliUploadTemplate, BiliAccount, 'bili_account_id', 'bili_account', template_id
+        )
 
     @classmethod
     def get_bili_templates_with_accounts(cls, template_ids):
         """批量加载投稿模板及其绑定账号；单个失效（不存在/无账号）记 warning 跳过，不拖死整批。"""
-        templates = []
-        for template_id in template_ids or []:
-            try:
-                templates.append(cls.get_bili_template_with_account(template_id))
-            except Exception:
-                logger.warning(f'加载B站投稿模板失败，已跳过: template_id={template_id}', exc_info=True)
-        return templates
+        return cls._get_templates_with_accounts(
+            BiliUploadTemplate, BiliAccount, 'bili_account_id', 'bili_account', template_ids, 'B站投稿模板'
+        )
 
     @classmethod
     def get_douyin_template_with_account(cls, template_id):
         """加载抖音投稿模板及其绑定的账号，返回附带 douyin_account 的模板字典。"""
-        with db.connection_context():
-            template = DouyinUploadTemplate.get_by_id(template_id)
-            if template.douyin_account_id is None:
-                raise ValueError('douyin_upload_template has no douyin_account_id')
-            account = DouyinAccount.get_by_id(template.douyin_account_id)
-            template_info = model_to_dict(template)
-            template_info['douyin_account'] = model_to_dict(account)
-            return template_info
+        return cls._get_template_with_account(
+            DouyinUploadTemplate, DouyinAccount, 'douyin_account_id', 'douyin_account', template_id
+        )
 
     @classmethod
     def get_douyin_templates_with_accounts(cls, template_ids):
         """批量加载抖音投稿模板及其绑定账号；单个失效（不存在/无账号）记 warning 跳过，不拖死整批。"""
-        templates = []
-        for template_id in template_ids or []:
-            try:
-                templates.append(cls.get_douyin_template_with_account(template_id))
-            except Exception:
-                logger.warning(f'加载抖音投稿模板失败，已跳过: template_id={template_id}', exc_info=True)
-        return templates
+        return cls._get_templates_with_accounts(
+            DouyinUploadTemplate, DouyinAccount, 'douyin_account_id', 'douyin_account', template_ids, '抖音投稿模板'
+        )
 
     @classmethod
     def list_clip_task(cls, filters=None, page=None, page_size=None):

@@ -435,13 +435,14 @@ class LiveBase(object):
         ffmpeg_path = config.get('ffmpeg_path', 'ffmpeg')
         default_input_args = ['-headers', ''.join('%s: %s\r\n' % x for x in self._record_headers().items()),
                               '-rw_timeout', '20000000']
-        # 虎牙 CDN 的 FLV 直链一个签名仅允许一个连接、且对高频重连的 IP 渐进式 403
-        # 封禁（已实测），-reconnect 会以同一签名重连必 403、加速封禁 → 虎牙 FLV 禁用；
-        # 但 HLS 不受此限——浏览器看直播就是拿同一签名 URL 高频 reload 播放列表，
-        # 是 CDN 预期的访问模式。虎牙 HLS 禁用 reconnect 会导致 CDN 一抖动 ffmpeg
-        # 就退出、外层换新签名重开（约 5 分钟一个分段文件），故 HLS 恢复自动重连。
+        # 虎牙/斗鱼 CDN 的 FLV 直链签名都是一次性或受单连接限制：
+        # - 虎牙对高频重连同一签名渐进式 403 封禁；
+        # - 斗鱼网宿等 CDN 的 token 一经 GET 即作废，ffmpeg 带 -reconnect 用原 URL
+        #   重连会 403 或只吐一个 GOP（几秒）就被断开。
+        # 因此虎牙与斗鱼的 FLV 均禁用 ffmpeg 内部 -reconnect，断流后由外层 record_func
+        # 重新调用 check_live() 换取全新签名与 token；HLS 则保留自动重连。
         is_hls = '.m3u8' in urlparse(self.raw_stream_url).path
-        if self.__class__.__name__.lower() != 'huya' or is_hls:
+        if self.__class__.__name__.lower() not in ('huya', 'douyu') or is_hls:
             default_input_args += ['-reconnect', '1', '-reconnect_streamed', '1',
                                    '-reconnect_delay_max', '5']
         if is_hls:

@@ -147,6 +147,14 @@ def check_bili_account_login_state():
     except Exception as e:
         logger.error(f"B站账号登录态巡检失败: {e}")
 
+def check_douyu_cookie_refresh():
+    try:
+        from luboman.plugins.douyu_cookie import maybe_auto_refresh_douyu_cookie
+        maybe_auto_refresh_douyu_cookie(config, force=False)
+    except Exception as e:
+        logger.warning(f"斗鱼 Cookie 自动续期检查失败: {e}")
+
+
 if __name__ == '__main__':
     # 初始化日志和数据库
     logging.config.dictConfig(LOG_CONF)
@@ -165,6 +173,7 @@ if __name__ == '__main__':
     Timer(func=check_runtime_state, interval=1800).start()  # 清理本地文件
     Timer(func=monitor_thread_pools, interval=300).start()  # 监控线程池
     Timer(func=check_bili_account_login_state, interval=account_check_interval()).start()  # B站投稿账号登录态巡检
+    Timer(func=check_douyu_cookie_refresh, interval=3600).start()  # 斗鱼登录 Cookie 定时续期
     
     logger.info("应用初始化完成，开始运行...")
     

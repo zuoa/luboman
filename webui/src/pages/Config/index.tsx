@@ -37,7 +37,10 @@ const loginStatusColor: Record<string, string> = {
 
 const ConfigPage: React.FC = () => {
   const [loading, setLoading] = useState(false);
-  const { getConfig, setConfig } = services.Config;
+  const [douyuTesting, setDouyuTesting] = useState(false);
+  const [douyuRefreshing, setDouyuRefreshing] = useState(false);
+  const { getConfig, setConfig, validateDouyuCookie, refreshDouyuCookie } =
+    services.Config;
   const { startQuarkLogin, getQuarkLoginStatus, stopQuarkLogin } =
     services.QuarkAccount;
   const [form] = Form.useForm();
@@ -70,6 +73,15 @@ const ConfigPage: React.FC = () => {
     dance_clip_bili_daily_merge: 'true',
     dance_clip_douyin_title_template: '【{room_name}】舞蹈片段{seq}',
     douyin_cookies: '',
+    douyu_cookie: '',
+    douyu_ltp0: '',
+    douyu_refresh_device_id: '',
+    douyu_auto_refresh: 'true',
+    douyucdn: '',
+    douyu_rate: '0',
+    douyu_codec: 'AVC',
+    douyu_api_mode: 'auto',
+    douyu_force_hs: 'false',
     afreecatv_username: '',
     afreecatv_password: '',
     quark_cookie: '',
@@ -217,15 +229,21 @@ const ConfigPage: React.FC = () => {
                 if (!Number.isNaN(n)) merged[k] = n;
               }
             });
-            ['dance_clip_accurate_cut', 'dance_clip_bili_daily_merge'].forEach(
-              (k) => {
-                if (merged[k] == null || merged[k] === '') return;
-                const on = ['1', 'true', 'yes', 'on'].includes(
-                  String(merged[k]).toLowerCase(),
-                );
-                merged[k] = on ? 'true' : 'false';
-              },
-            );
+            [
+              'dance_clip_accurate_cut',
+              'dance_clip_bili_daily_merge',
+              'douyu_auto_refresh',
+              'douyu_force_hs',
+            ].forEach((k) => {
+              if (merged[k] == null || merged[k] === '') return;
+              const on = ['1', 'true', 'yes', 'on'].includes(
+                String(merged[k]).toLowerCase(),
+              );
+              merged[k] = on ? 'true' : 'false';
+            });
+            if (merged.douyu_rate != null && merged.douyu_rate !== '') {
+              merged.douyu_rate = String(merged.douyu_rate);
+            }
             return merged;
           } catch {
             return initialConfigValues;
@@ -469,6 +487,145 @@ const ConfigPage: React.FC = () => {
                       placeholder="从浏览器复制完整的Cookie字符串"
                       extra="用于获取抖音高质量直播流"
                     />
+                  </div>
+                ),
+              },
+              {
+                key: 'douyu',
+                label: '斗鱼',
+                children: (
+                  <div className={styles.fieldGroup}>
+                    <ProFormText
+                      name="douyu_cookie"
+                      label="斗鱼Cookie"
+                      placeholder="粘贴 www.douyu.com 的 Cookie 字符串或 EditThisCookie JSON 导出"
+                      extra="配置有效登录 Cookie 可获取原画等高画质流；自动剔除无关字段防止 403"
+                    />
+                    <ProFormText
+                      name="douyu_ltp0"
+                      label="长期续期凭据 LTP0"
+                      placeholder="可选：passport.douyu.com 下的 LTP0（完整 JSON 导出已包含时可留空）"
+                      extra="配合同一次登录的 dy_did 可每 3 天自动续期斗鱼登录态"
+                    />
+                    <ProFormText
+                      name="douyu_refresh_device_id"
+                      label="续期设备标识 dy_did"
+                      placeholder="可选：与 LTP0 配套的 dy_did（完整 JSON 导出已包含时可留空）"
+                    />
+                    <ProFormSelect
+                      name="douyu_auto_refresh"
+                      label="自动续期 Cookie"
+                      options={[
+                        { label: '开启（每 3 天自动续期）', value: 'true' },
+                        { label: '关闭', value: 'false' },
+                      ]}
+                    />
+                    <ProFormSelect
+                      name="douyu_api_mode"
+                      label="取流接口策略"
+                      options={[
+                        { label: '自动（网页端优先，失败回退 App 接口）', value: 'auto' },
+                        { label: '仅 App 接口（无需 Cookie，无 5 分钟断流，画质可能受限）', value: 'app' },
+                        { label: '仅网页端接口', value: 'web' },
+                      ]}
+                    />
+                    <ProFormSelect
+                      name="douyu_rate"
+                      label="录制画质"
+                      options={[
+                        { label: '原画（最高画质）', value: '0' },
+                        { label: '蓝光 4M', value: '4' },
+                        { label: '超清', value: '3' },
+                        { label: '高清', value: '2' },
+                      ]}
+                    />
+                    <ProFormSelect
+                      name="douyu_codec"
+                      label="视频编码"
+                      options={[
+                        { label: 'AVC (H.264，推荐)', value: 'AVC' },
+                        { label: 'HEVC (H.265)', value: 'HEVC' },
+                      ]}
+                    />
+                    <ProFormSelect
+                      name="douyucdn"
+                      label="CDN 线路"
+                      options={[
+                        { label: '自动默认', value: '' },
+                        { label: '主线路/网宿 (ws-h5)', value: 'ws-h5' },
+                        { label: '腾讯云 (tct-h5)', value: 'tct-h5' },
+                        { label: '华为云 (hw-h5)', value: 'hw-h5' },
+                        { label: '阿里云 (ali-h5)', value: 'ali-h5' },
+                        { label: '火山引擎 (hs-h5)', value: 'hs-h5' },
+                      ]}
+                    />
+                    <ProFormSelect
+                      name="douyu_force_hs"
+                      label="强制火山直链"
+                      options={[
+                        { label: '关闭', value: 'false' },
+                        { label: '开启（仅 CDN 为 hs-h5 时生效）', value: 'true' },
+                      ]}
+                    />
+                    <Space>
+                      <Button
+                        loading={douyuTesting}
+                        onClick={async () => {
+                          const raw = form.getFieldValue('douyu_cookie') || '';
+                          if (!String(raw).trim()) {
+                            message.warning('请先填写斗鱼 Cookie');
+                            return;
+                          }
+                          setDouyuTesting(true);
+                          try {
+                            const res = await validateDouyuCookie({
+                              douyu_cookie: String(raw),
+                            });
+                            if (res?.valid) {
+                              message.success(
+                                `斗鱼 Cookie 有效（UID: ${res.account_id}）`,
+                              );
+                            } else {
+                              message.warning('斗鱼 Cookie 未登录或已失效');
+                            }
+                          } catch (e: any) {
+                            message.error(e?.message || '斗鱼 Cookie 校验失败');
+                          } finally {
+                            setDouyuTesting(false);
+                          }
+                        }}
+                      >
+                        测试 Cookie
+                      </Button>
+                      <Button
+                        loading={douyuRefreshing}
+                        onClick={async () => {
+                          setDouyuRefreshing(true);
+                          try {
+                            const res = await refreshDouyuCookie();
+                            if (res?.douyu_cookie) {
+                              form.setFieldsValue({
+                                douyu_cookie: res.douyu_cookie,
+                                douyu_ltp0: res.douyu_ltp0,
+                                douyu_refresh_device_id:
+                                  res.douyu_refresh_device_id,
+                              });
+                            }
+                            message.success(
+                              `续期成功（UID: ${res?.account_id}，更新 ${res?.updated_fields} 个字段）`,
+                            );
+                          } catch (e: any) {
+                            message.error(
+                              e?.message || '续期失败，请先保存有效 Cookie 与 LTP0/dy_did',
+                            );
+                          } finally {
+                            setDouyuRefreshing(false);
+                          }
+                        }}
+                      >
+                        手动续期
+                      </Button>
+                    </Space>
                   </div>
                 ),
               },

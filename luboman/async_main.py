@@ -297,7 +297,24 @@ class AsyncLubomanApplication:
         )
         self.timer_tasks.append(publish_watch_task)
 
+        douyu_cookie_task = asyncio.create_task(
+            self._periodic_douyu_cookie_refresh(),
+            name="periodic-douyu-cookie-refresh"
+        )
+        self.timer_tasks.append(douyu_cookie_task)
+
         logger.info("定时任务启动完成")
+
+    async def _periodic_douyu_cookie_refresh(self):
+        """定期检查斗鱼登录 Cookie 续期（每小时检查一次，3 天执行一次 safeAuth 续期）"""
+        from luboman.plugins.douyu_cookie import maybe_auto_refresh_douyu_cookie
+
+        while self.running:
+            try:
+                await run_blocking(maybe_auto_refresh_douyu_cookie, config, False)
+            except Exception as e:
+                logger.warning(f"斗鱼 Cookie 自动续期检查失败: {e}")
+            await asyncio.sleep(3600)
     
     async def _periodic_cleanup(self):
         """定期清理任务"""

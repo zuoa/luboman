@@ -70,7 +70,7 @@ check_sourcecode: 15
 
 #------斗鱼------#
 ### 如遇到斗鱼录制卡顿可以尝试切换线路。可选以下线路
-### tctc-h5（备用线路4）, tct-h5（备用线路5）, ali-h5（备用线路6）, hw-h5（备用线路7）, hs-h5（备用线路13）
+### tctc-h5（备用线路4）, tct-h5（备用线路5）, ali-h5（备用线路6）, hw-h5（备用线路7）, ws-h5（网宿）, hs-h5（备用线路13）
 #douyucdn: tct-h5
 ### 录制斗鱼弹幕，默认关闭【目前暂时不支持视频按时长分段下的弹幕文件自动分段，只有使用ffmpeg（包括streamlink混合模式）作为下载器才支持】
 #douyu_danmaku: false
@@ -78,6 +78,20 @@ check_sourcecode: 15
 ### 刚开播可能没有除了原画之外的画质 会先录制原画 后续视频分段(仅ffmpeg streamlink)时录制设置的画质
 ### 0 原画,4 蓝光4m,3 超清,2 高清
 douyu_rate: 0
+### 斗鱼编码，可选 AVC（默认） 或 HEVC
+#douyu_codec: AVC
+### 斗鱼取流接口策略：auto（默认，网页端优先+App接口自动回退）、app（仅App接口）、web（仅网页端）
+#douyu_api_mode: auto
+### 斗鱼强制火山直链（仅 douyucdn 为 hs-h5 时生效）
+#douyu_force_hs: false
+### 斗鱼禁用互动游戏房间录制
+#douyu_disable_interactive_game: false
+### 斗鱼网页登录 Cookie（支持 Cookie 请求头或 EditThisCookie JSON 导出，用于原画等高画质）
+#douyu_cookie: ''
+### 斗鱼 passport 长期续期凭据（可选，完整 JSON 导出已包含时可留空）
+#douyu_ltp0: ''
+#douyu_refresh_device_id: ''
+#douyu_auto_refresh: true
 
 #------虎牙------#
 ### 如遇到虎牙录制卡顿可以尝试切换线路。可选以下线路

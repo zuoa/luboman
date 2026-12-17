@@ -1247,6 +1247,43 @@ async def stop_quark_login(request):
         return error(1, str(e))
 
 
+@routes.post("/v1/DouyuAccount/cookie/validate")
+async def validate_douyu_cookie_api(request):
+    data = await request.json()
+    raw_cookie = (data.get('douyu_cookie') or '').strip()
+    if not raw_cookie:
+        return error(1, "请先填写斗鱼 Cookie")
+    try:
+        from luboman.plugins.douyu_cookie import validate_douyu_cookie
+        account_id = await run_db(validate_douyu_cookie, raw_cookie)
+        return success({
+            'valid': bool(account_id),
+            'account_id': account_id,
+        })
+    except Exception as e:
+        logger.warning("斗鱼 Cookie 校验失败: %s", e)
+        return error(1, str(e))
+
+
+@routes.post("/v1/DouyuAccount/cookie/refresh")
+async def refresh_douyu_cookie_api(request):
+    try:
+        from luboman.plugins.douyu_cookie import maybe_auto_refresh_douyu_cookie
+        result = await run_db(maybe_auto_refresh_douyu_cookie, config, True)
+        if result is None:
+            return error(1, "未配置斗鱼 Cookie，请先保存配置后再续期")
+        return success({
+            'account_id': result.account_id,
+            'updated_fields': result.updated_fields,
+            'douyu_cookie': result.cookie,
+            'douyu_ltp0': result.ltp0,
+            'douyu_refresh_device_id': result.dy_did,
+        })
+    except Exception as e:
+        logger.warning("斗鱼 Cookie 手动续期失败: %s", e)
+        return error(1, str(e))
+
+
 @routes.post("/v1/DouyinAccount/login/start")
 async def start_douyin_login(request):
     data = await request.json()

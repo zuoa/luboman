@@ -21,3 +21,33 @@ export async function setConfig(
     ...(options || {}),
   });
 }
+
+/** 校验斗鱼 Cookie 登录态 */
+export async function validateDouyuCookie(
+  body: { douyu_cookie: string },
+  options?: { [key: string]: any },
+) {
+  return request<{ valid: boolean; account_id?: string | null }>(
+    REQUEST_HOST + '/v1/DouyuAccount/cookie/validate',
+    {
+      method: 'POST',
+      data: body,
+      ...(options || {}),
+    },
+  );
+}
+
+/** 手动续期已保存的斗鱼 Cookie（需要 LTP0 + dy_did） */
+export async function refreshDouyuCookie(options?: { [key: string]: any }) {
+  return request<{
+    account_id: string;
+    updated_fields: number;
+    douyu_cookie: string;
+    douyu_ltp0: string;
+    douyu_refresh_device_id: string;
+  }>(REQUEST_HOST + '/v1/DouyuAccount/cookie/refresh', {
+    method: 'POST',
+    data: {},
+    ...(options || {}),
+  });
+}

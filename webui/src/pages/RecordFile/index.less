@@ -1,20 +1,33 @@
-// 录像文件管理页样式。表格主体由 antd 令牌驱动，这里仅放少量辅助样式。
+// 录像与切片工作区样式 —— 零横向溢出双栏布局
+
+.existsToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--lb-text-secondary);
+  cursor: pointer;
+}
 
 .pageShell {
   display: grid;
-  grid-template-columns: 260px minmax(0, 1fr);
+  grid-template-columns: 236px minmax(0, 1fr);
   gap: 16px;
   align-items: start;
+  width: 100%;
+  min-width: 0;
 }
 
 .roomPanel {
   position: sticky;
   top: 16px;
-  max-height: calc(100vh - 128px);
-  overflow: auto;
+  max-height: calc(100vh - 120px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   padding: 12px;
   border: 1px solid var(--lb-border-secondary);
-  border-radius: var(--lb-radius);
+  border-radius: var(--lb-radius-lg);
   background: var(--lb-bg-container);
 }
 
@@ -22,31 +35,40 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 28px;
-  margin-bottom: 8px;
-  color: var(--lb-text);
+  padding: 0 2px;
+  color: var(--lb-text-secondary);
+  font-size: 12px;
   font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.roomSearch {
+  margin-bottom: 2px;
 }
 
 .roomList {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
+  overflow-y: auto;
+  min-height: 0;
 }
 
 .roomItem {
-  display: block;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   width: 100%;
-  min-height: 70px;
-  padding: 10px;
+  padding: 9px 10px;
   color: var(--lb-text-secondary);
   text-align: left;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: var(--lb-radius);
   cursor: pointer;
-  transition: border-color var(--lb-duration),
-    background-color var(--lb-duration), color var(--lb-duration);
+  transition: border-color var(--lb-duration) var(--lb-ease),
+    background-color var(--lb-duration) var(--lb-ease),
+    color var(--lb-duration) var(--lb-ease);
 
   &:hover {
     color: var(--lb-text);
@@ -56,8 +78,8 @@
 
 .roomItemActive {
   color: var(--lb-text);
-  background: rgba(22, 104, 220, 0.16);
-  border-color: rgba(47, 134, 230, 0.5);
+  background: var(--lb-color-primary-soft);
+  border-color: rgba(59, 130, 246, 0.42);
 }
 
 .roomItemTop {
@@ -68,12 +90,44 @@
 }
 
 .roomItemName {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
   overflow: hidden;
   color: inherit;
+  font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.liveTinyDot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--lb-live);
+  box-shadow: 0 0 6px var(--lb-live);
+}
+
+.countPill {
+  flex-shrink: 0;
+  min-width: 22px;
+  padding: 0 7px;
+  height: 20px;
+  line-height: 20px;
+  text-align: center;
+  border-radius: 999px;
+  background: var(--lb-bg-spotlight);
+  color: var(--lb-text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.roomItemActive .countPill {
+  background: rgba(59, 130, 246, 0.25);
+  color: #bfdbfe;
 }
 
 .roomItemMeta {
@@ -81,25 +135,123 @@
   gap: 8px;
   align-items: center;
   justify-content: space-between;
-  margin-top: 8px;
   color: var(--lb-text-tertiary);
-  font-size: 12px;
+  font-size: 11px;
 }
 
+// ===== 右侧文件表工作区 =====
 .tablePanel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
   min-width: 0;
 }
 
+.filterBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  background: var(--lb-bg-container);
+  border: 1px solid var(--lb-border-secondary);
+  border-radius: var(--lb-radius-lg);
+}
+
+.keywordInput {
+  flex: 1;
+  min-width: 200px;
+  max-width: 340px;
+}
+
+.selectSmall {
+  width: 126px;
+}
+
+.dateInput {
+  width: 140px;
+}
+
+.batchBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  background: var(--lb-bg-spotlight);
+  border: 1px solid rgba(59, 130, 246, 0.42);
+  border-radius: var(--lb-radius-lg);
+}
+
+.batchSummary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--lb-text);
+}
+
+.fileCell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.fileName {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--lb-text);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fileSub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--lb-text-secondary);
+}
+
+.miniTag {
+  margin: 0 !important;
+  font-size: 11px !important;
+  line-height: 16px !important;
+  padding: 0 5px !important;
+}
+
+.metaStack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--lb-text);
+}
+
+.overrideCollapse {
+  margin-top: 4px;
+  border: 1px solid var(--lb-border-secondary) !important;
+  border-radius: var(--lb-radius) !important;
+  background: var(--lb-bg-elevated) !important;
+}
+
+// ===== 播放器 =====
 .player {
   display: block;
   width: 100%;
   aspect-ratio: 16 / 9;
   max-height: 70vh;
   background: #000;
-  border-radius: 6px;
+  border-radius: var(--lb-radius);
 }
 
-// flv.js 播放器：video 维持 16:9 尺寸，加载/错误态在其上层覆盖。
 .flvWrap {
   position: relative;
 }
@@ -113,7 +265,7 @@
   justify-content: center;
   padding: 16px;
   background: rgba(0, 0, 0, 0.55);
-  border-radius: 6px;
+  border-radius: var(--lb-radius);
 }
 
 .playerMeta {
@@ -125,19 +277,7 @@
   text-overflow: ellipsis;
 }
 
-.muted {
-  color: var(--lb-text-tertiary);
-}
-
-.overrideTitle {
-  margin: 8px 0 -8px;
-  padding-top: 12px;
-  border-top: 1px solid var(--lb-border-secondary);
-  font-size: 13px;
-  color: var(--lb-text-secondary);
-}
-
-@media (max-width: 960px) {
+@media (max-width: 1024px) {
   .pageShell {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -150,10 +290,24 @@
   .roomList {
     flex-direction: row;
     overflow-x: auto;
-    padding-bottom: 2px;
+    padding-bottom: 4px;
   }
 
   .roomItem {
-    min-width: 190px;
+    min-width: 168px;
+    flex-shrink: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .keywordInput {
+    min-width: 100%;
+    max-width: 100%;
+  }
+
+  .selectSmall,
+  .dateInput {
+    flex: 1;
+    min-width: 120px;
   }
 }

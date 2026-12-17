@@ -1,37 +1,38 @@
-import services from '@/services/luboman';
+import PageHeader from '@/components/PageHeader';
+import QrLoginPanel from '@/components/QrLoginPanel';
 import { REQUEST_HOST } from '@/constants';
+import services from '@/services/luboman';
 import {
   CheckCircleOutlined,
   PlusOutlined,
-  QrcodeOutlined,
   ReloadOutlined,
-  StopOutlined,
   UploadOutlined,
 } from '@ant-design/icons';
 import {
-  ActionType,
   ModalForm,
   ProFormDependency,
   ProFormRadio,
   ProFormText,
   ProFormTextArea,
-  ProTable,
 } from '@ant-design/pro-components';
 import {
   Avatar,
   Badge,
   Button,
+  Collapse,
+  Empty,
   Form,
   Modal,
   Popconfirm,
-  QRCode,
   Select,
   Space,
+  Table,
   Tag,
+  Tooltip,
   Upload,
   message,
 } from 'antd';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 
 const {
   listBiliAccount,
@@ -46,27 +47,10 @@ const {
 } = services.BiliAccount;
 const { uploadIntro } = services.Upload;
 
-const loginStatusText: Record<string, string> = {
-  created: '已创建',
-  waiting: '等待扫码',
-  success: '已完成',
-  failed: '失败',
-  stopped: '已停止',
-  expired: '已超时',
-};
-
-const loginStatusColor: Record<string, string> = {
-  created: 'default',
-  waiting: 'processing',
-  success: 'success',
-  failed: 'error',
-  stopped: 'default',
-  expired: 'warning',
-};
-
 const BiliAccountList: React.FC = () => {
-  const actionRef = useRef<ActionType>();
   const [form] = Form.useForm();
+  const [list, setList] = useState<API.BiliAccountInfo[]>([]);
+  const [loading, setLoading] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [reloginAccount, setReloginAccount] = useState<API.BiliAccountInfo>();
   const [checkingKey, setCheckingKey] = useState<number | 'all'>();
@@ -75,7 +59,7 @@ const BiliAccountList: React.FC = () => {
   >({});
   const [loginSession, setLoginSession] = useState<API.BiliupLoginSession>();
   const [biliupLoading, setBiliupLoading] = useState(false);
-  // 片头设置 Modal（独立小弹窗，与登录 Modal 状态机隔离）
+
   const [introAccount, setIntroAccount] = useState<API.BiliAccountInfo>();
   const [introUploading, setIntroUploading] = useState(false);
   const [upowerAccount, setUpowerAccount] = useState<API.BiliAccountInfo>();
@@ -85,12 +69,48 @@ const BiliAccountList: React.FC = () => {
   const [upowerSaving, setUpowerSaving] = useState(false);
   const [upowerHint, setUpowerHint] = useState<string>();
 
+  const fetchList = useCallback(async () => {
+    setLoading(true);
+    try {
+      const data = await listBiliAccount();
+      setList(Array.isArray(data) ? data : []);
+    } catch {
+      setList([]);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchList();
+  }, [fetchList]);
+
+  useEffect(() => {
+    if (!loginSession?.session_id || loginSession.status !== 'waiting') {
+      return undefined;
+    }
+
+    const timer = window.setInterval(async () => {
+      try {
+        const next = await getBiliupLoginStatus(
+          { session_id: loginSession.session_id },
+          { skipErrorHandler: true },
+        );
+        setLoginSession(next);
+      } catch {
+        // 轮询失败时保留当前二维码
+      }
+    }, 1200);
+
+    return () => window.clearInterval(timer);
+  }, [loginSession?.session_id, loginSession?.status]);
+
   const handleRemoveIntro = async () => {
     if (!introAccount?.id) return;
     await updateBiliAccount({ id: introAccount.id, intro_video_path: '' });
     message.success('片头已移除');
     setIntroAccount(undefined);
-    actionRef.current?.reload();
+    fetchList();
   };
 
   const openUpowerModal = async (record: API.BiliAccountInfo) => {
@@ -132,35 +152,16 @@ const BiliAccountList: React.FC = () => {
       });
       message.success(upowerSelectedId ? '充电档位已保存' : '已清除充电档位');
       setUpowerAccount(undefined);
-      actionRef.current?.reload();
+      fetchList();
     } finally {
       setUpowerSaving(false);
     }
   };
 
-  useEffect(() => {
-    if (!loginSession?.session_id || loginSession.status !== 'waiting') {
-      return undefined;
-    }
-
-    const timer = window.setInterval(async () => {
-      try {
-        const next = await getBiliupLoginStatus(
-          { session_id: loginSession.session_id },
-          { skipErrorHandler: true },
-        );
-        setLoginSession(next);
-      } catch {
-        // 轮询失败时保留当前二维码，统一错误提示会干扰扫码登录流程。
-      }
-    }, 1200);
-
-    return () => window.clearInterval(timer);
-  }, [loginSession?.session_id, loginSession?.status]);
-
   const handleDelete = async (id: number) => {
     await delBiliAccount(id);
-    actionRef.current?.reload();
+    message.success('账号已停用');
+    fetchList();
   };
 
   const handleCheckLogin = async (id?: number) => {
@@ -170,16 +171,14 @@ const BiliAccountList: React.FC = () => {
       setLoginChecks((prev) => {
         const next = { ...prev };
         (result.results || []).forEach((item) => {
-          if (item.id != null) {
-            next[item.id] = item;
-          }
+          if (item.id != null) next[item.id] = item;
         });
         return next;
       });
       if (result.invalid_count > 0) {
-        message.warning(`检测完成，失效账号 ${result.invalid_count} 个`);
+        message.warning(`检测完成：${result.invalid_count} 个账号登录态已失效`);
       } else {
-        message.success('检测完成，启用账号登录态有效');
+        message.success('检测完成：启用账号登录态均有效');
       }
     } finally {
       setCheckingKey(undefined);
@@ -188,9 +187,8 @@ const BiliAccountList: React.FC = () => {
 
   const renderLoginCheck = (record: API.BiliAccountInfo) => {
     if (record.state_active !== 1) {
-      return <Badge status="default" text="未启用" />;
+      return <Badge status="default" text="已停用" />;
     }
-
     const checked = record.id == null ? undefined : loginChecks[record.id];
     if (!checked) {
       return <Badge status="default" text="未检测" />;
@@ -199,9 +197,13 @@ const BiliAccountList: React.FC = () => {
       return <Badge status="success" text="有效" />;
     }
     if (checked.status === 'missing_credentials') {
-      return <Badge status="warning" text="缺少 Cookie" />;
+      return <Badge status="warning" text="缺少凭据" />;
     }
-    return <Badge status="error" text="失效" />;
+    return (
+      <Tooltip title={checked.message || '请点击重新登录刷新凭据'}>
+        <Badge status="error" text="已失效" />
+      </Tooltip>
+    );
   };
 
   const handleStartBiliupLogin = async () => {
@@ -266,135 +268,157 @@ const BiliAccountList: React.FC = () => {
   };
 
   return (
-    <>
-      <ProTable<API.BiliAccountInfo>
-        headerTitle="B 站投稿账号"
-        actionRef={actionRef}
-        rowKey="id"
-        search={false}
-        pagination={false}
-        size="middle"
-        options={false}
-        toolBarRender={() => [
-          <Button
-            key="reload"
-            icon={<ReloadOutlined />}
-            onClick={() => actionRef.current?.reload()}
-          >
-            刷新
-          </Button>,
-          <Button
-            key="check"
-            icon={<CheckCircleOutlined />}
-            loading={checkingKey === 'all'}
-            onClick={() => handleCheckLogin()}
-          >
-            检测登录态
-          </Button>,
-          <Button
-            key="create"
-            type="primary"
-            icon={<PlusOutlined />}
-            onClick={openCreateModal}
-          >
-            新建
-          </Button>,
-        ]}
-        request={async () => {
-          try {
-            const data = await listBiliAccount();
-            return { data: data || [], success: true };
-          } catch {
-            return { data: [], success: false };
-          }
-        }}
-        columns={[
-          { title: 'ID', dataIndex: 'id', width: 60 },
-          {
-            title: '头像',
-            dataIndex: 'account_avatar',
-            width: 70,
-            render: (_, r) =>
-              r.account_avatar ? (
-                <Avatar src={r.account_avatar} size={32} />
-              ) : (
-                <Avatar size={32}>{(r.account_name || '?').slice(0, 1)}</Avatar>
-              ),
-          },
-          { title: '账号名', dataIndex: 'account_name', ellipsis: true },
-          {
-            title: 'Cookies 文件路径',
-            dataIndex: 'bili_cookies_filepath',
-            ellipsis: true,
-          },
-          {
-            title: '登录态',
-            dataIndex: 'login_check',
-            width: 120,
-            render: (_, r) => renderLoginCheck(r),
-          },
-          {
-            title: '片头',
-            dataIndex: 'intro_video_path',
-            width: 90,
-            render: (_, r) =>
-              r.intro_video_path ? (
-                <Tag color="blue">已设置</Tag>
-              ) : (
-                <Tag>未设置</Tag>
-              ),
-          },
-          {
-            title: '充电档位',
-            dataIndex: 'upower_level_id',
-            width: 100,
-            render: (_, r) =>
-              r.upower_level_id ? (
-                <Tag color="gold">已设置</Tag>
-              ) : (
-                <Tag>未设置</Tag>
-              ),
-          },
-          {
-            title: '状态',
-            dataIndex: 'state_active',
-            width: 90,
-            render: (_, r) => (
-              <Badge
-                status={r.state_active === 1 ? 'success' : 'default'}
-                text={r.state_active === 1 ? '启用' : '停用'}
-              />
-            ),
-          },
-          {
-            title: '操作',
-            dataIndex: 'option',
-            valueType: 'option',
-            width: 300,
-            render: (_, record) => (
-              <Space>
-                <a onClick={() => record.id && handleCheckLogin(record.id)}>
-                  {checkingKey === record.id ? '检测中' : '检测'}
-                </a>
-                <a onClick={() => openReloginModal(record)}>重新登录</a>
-                <a onClick={() => setIntroAccount(record)}>片头</a>
-                <a onClick={() => openUpowerModal(record)}>充电</a>
-                <Popconfirm
-                  title="确认删除该账号？"
-                  description="将停用该账号（state_active 置 0）"
-                  onConfirm={() => record.id && handleDelete(record.id)}
-                >
-                  <a>删除</a>
-                </Popconfirm>
-              </Space>
-            ),
-          },
-        ]}
+    <div className="lb-page">
+      <PageHeader
+        title="B 站投稿账号"
+        subtitle="管理 B 站登录凭据、自动拼接片头视频及充电专属档位"
+        extra={
+          <>
+            <Button icon={<ReloadOutlined />} loading={loading} onClick={fetchList}>
+              刷新
+            </Button>
+            <Button
+              icon={<CheckCircleOutlined />}
+              loading={checkingKey === 'all'}
+              onClick={() => handleCheckLogin()}
+            >
+              检测全部登录态
+            </Button>
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
+              onClick={openCreateModal}
+            >
+              新建账号
+            </Button>
+          </>
+        }
       />
 
+      <div className="lb-panel">
+        <Table<API.BiliAccountInfo>
+          rowKey="id"
+          loading={loading}
+          dataSource={list}
+          pagination={false}
+          size="middle"
+          scroll={{ x: 820 }}
+          locale={{
+            emptyText: (
+              <Empty description="暂未绑定 B 站投稿账号">
+                <Button
+                  type="primary"
+                  icon={<PlusOutlined />}
+                  onClick={openCreateModal}
+                >
+                  扫码绑定 B 站账号
+                </Button>
+              </Empty>
+            ),
+          }}
+          columns={[
+            {
+              title: '账号',
+              dataIndex: 'account_name',
+              width: 260,
+              render: (_, r) => (
+                <Space size={10}>
+                  <Avatar
+                    src={r.account_avatar || undefined}
+                    size={34}
+                    style={{ background: 'var(--lb-bg-spotlight)' }}
+                  >
+                    {(r.account_name || '?').slice(0, 1)}
+                  </Avatar>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontWeight: 600, color: 'var(--lb-text)' }}>
+                      {r.account_name || `账号 #${r.id}`}
+                    </div>
+                    <Tooltip title={r.bili_cookies_filepath || '使用内联 Cookie'}>
+                      <div
+                        className="lb-mono lb-muted"
+                        style={{
+                          fontSize: 11,
+                          maxWidth: 200,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {r.bili_cookies_filepath || '内联 Cookie 凭据'}
+                      </div>
+                    </Tooltip>
+                  </div>
+                </Space>
+              ),
+            },
+            {
+              title: '登录态',
+              width: 110,
+              render: (_, r) => renderLoginCheck(r),
+            },
+            {
+              title: '附加配置',
+              width: 170,
+              render: (_, r) => (
+                <Space size={6} wrap>
+                  <Tag color={r.intro_video_path ? 'blue' : undefined}>
+                    {r.intro_video_path ? '已设片头' : '无片头'}
+                  </Tag>
+                  <Tag color={r.upower_level_id ? 'gold' : undefined}>
+                    {r.upower_level_id ? '已设充电档' : '无充电档'}
+                  </Tag>
+                </Space>
+              ),
+            },
+            {
+              title: '状态',
+              dataIndex: 'state_active',
+              width: 90,
+              render: (_, r) => (
+                <Badge
+                  status={r.state_active === 1 ? 'success' : 'default'}
+                  text={r.state_active === 1 ? '启用' : '停用'}
+                />
+              ),
+            },
+            {
+              title: '操作',
+              key: 'option',
+              width: 260,
+              fixed: 'right',
+              render: (_, record) => (
+                <Space size={10}>
+                  <a onClick={() => record.id && handleCheckLogin(record.id)}>
+                    {checkingKey === record.id ? '检测中…' : '检测'}
+                  </a>
+                  <a onClick={() => openReloginModal(record)}>重新登录</a>
+                  <a onClick={() => setIntroAccount(record)}>片头</a>
+                  <a onClick={() => openUpowerModal(record)}>充电</a>
+                  <Popconfirm
+                    title={`停用账号「${record.account_name || `#${record.id}`}」？`}
+                    description="停用后将不再用于自动投稿，可在重新登录后恢复启用。"
+                    okText="停用"
+                    okButtonProps={{ danger: true }}
+                    cancelText="取消"
+                    onConfirm={() => record.id && handleDelete(record.id)}
+                  >
+                    <a className="lb-danger-link">停用</a>
+                  </Popconfirm>
+                </Space>
+              ),
+            },
+          ]}
+        />
+      </div>
+
       <ModalForm
-        title={reloginAccount ? '重新登录 B 站账号' : '新建 B 站账号'}
-        width={640}
+        title={
+          reloginAccount
+            ? `重新登录 · ${reloginAccount.account_name || `#${reloginAccount.id}`}`
+            : '新建 B 站账号'
+        }
+        width={560}
         form={form}
         open={createOpen}
         onOpenChange={handleCreateOpenChange}
@@ -423,21 +447,23 @@ const BiliAccountList: React.FC = () => {
               delete next[reloginAccount.id as number];
               return next;
             });
-            message.success('账号登录信息已更新');
+            message.success('账号登录凭据已更新');
           } else {
             await addBiliAccount(payload);
+            message.success('B 站账号已绑定');
           }
-          actionRef.current?.reload();
+          fetchList();
           return true;
         }}
       >
         <ProFormRadio.Group
           name="cookieType"
           label="登录方式"
+          radioType="button"
           options={[
-            { label: 'biliup-rs 登录', value: 'biliup' },
-            { label: 'Cookies 字符串', value: 'cookies' },
-            { label: 'Cookies 文件路径', value: 'filepath' },
+            { label: 'App 扫码登录（推荐）', value: 'biliup' },
+            { label: '粘贴 Cookies', value: 'cookies' },
+            { label: '本地文件路径', value: 'filepath' },
           ]}
         />
         <ProFormDependency name={['cookieType']}>
@@ -446,82 +472,45 @@ const BiliAccountList: React.FC = () => {
               <ProFormText
                 name="bili_cookies_filepath"
                 label="Cookies 文件路径"
-                placeholder="biliup-rs 生成的 cookies.json 路径"
+                placeholder="服务器上的 biliup cookies.json 绝对路径"
                 rules={[{ required: true, message: '请输入文件路径' }]}
               />
             ) : cookieType === 'biliup' ? (
-              <>
-                <ProFormText
-                  name="bili_cookies_filepath"
-                  label="Cookies 文件路径"
-                  placeholder="留空则自动生成"
+              <Space direction="vertical" size={12} style={{ width: '100%', marginBottom: 16 }}>
+                <QrLoginPanel
+                  qrValue={loginSession?.qrcode_url}
+                  status={loginSession?.status}
+                  loading={biliupLoading}
+                  errorMessage={loginSession?.error_message}
+                  startLabel="生成登录二维码"
+                  emptyPrompt="点击「生成登录二维码」，使用哔哩哔哩 App 扫码授权"
+                  instruction="请使用哔哩哔哩 App 扫一扫确认登录"
+                  onStart={handleStartBiliupLogin}
+                  onStop={handleStopBiliupLogin}
                 />
-                <Space style={{ marginBottom: 12 }} wrap>
-                  <Button
-                    icon={<QrcodeOutlined />}
-                    loading={biliupLoading}
-                    disabled={loginSession?.status === 'waiting'}
-                    onClick={handleStartBiliupLogin}
-                  >
-                    启动登录
-                  </Button>
-                  <Button
-                    icon={<StopOutlined />}
-                    disabled={loginSession?.status !== 'waiting'}
-                    onClick={handleStopBiliupLogin}
-                  >
-                    停止
-                  </Button>
-                  {loginSession ? (
-                    <Tag
-                      color={loginStatusColor[loginSession.status] || 'default'}
-                    >
-                      {loginStatusText[loginSession.status] ||
-                        loginSession.status}
-                    </Tag>
-                  ) : null}
-                </Space>
-                {loginSession?.qrcode_url ? (
-                  <div style={{ textAlign: 'center', padding: '8px 0 16px' }}>
-                    <QRCode value={loginSession.qrcode_url} size={180} />
-                    <div
-                      style={{
-                        marginTop: 12,
-                        color: 'rgba(255,255,255,0.65)',
-                        fontSize: 13,
-                      }}
-                    >
-                      请使用哔哩哔哩 App 扫码登录
-                    </div>
-                  </div>
-                ) : (
-                  <div
-                    style={{
-                      minHeight: 180,
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      color: 'rgba(255,255,255,0.45)',
-                      fontSize: 13,
-                      padding: 12,
-                      marginBottom: 12,
-                      borderRadius: 6,
-                      background: 'rgba(255,255,255,0.04)',
-                      border: '1px solid rgba(255,255,255,0.12)',
-                    }}
-                  >
-                    {loginSession
-                      ? loginSession.error_message || '正在获取二维码…'
-                      : '点击「启动登录」获取二维码'}
-                  </div>
-                )}
-              </>
+                <Collapse
+                  ghost
+                  items={[
+                    {
+                      key: 'adv',
+                      label: '高级选项：自定义凭据保存路径（可选）',
+                      children: (
+                        <ProFormText
+                          name="bili_cookies_filepath"
+                          label="Cookies 保存路径"
+                          placeholder="留空则自动生成并托管在 /data 目录"
+                        />
+                      ),
+                    },
+                  ]}
+                />
+              </Space>
             ) : (
               <ProFormTextArea
                 name="bili_cookies"
                 label="Cookies 字符串"
                 placeholder="SESSDATA=xxx; bili_jct=xxx; DedeUserID=xxx;"
-                rules={[{ required: true, message: '请输入 Cookies' }]}
+                rules={[{ required: true, message: '请输入 Cookies 字符串' }]}
                 fieldProps={{ autoSize: { minRows: 3, maxRows: 6 } }}
               />
             )
@@ -529,7 +518,7 @@ const BiliAccountList: React.FC = () => {
         </ProFormDependency>
         <ProFormRadio.Group
           name="state_active"
-          label="状态"
+          label="账号状态"
           options={[
             { label: '启用', value: 1 },
             { label: '停用', value: 0 },
@@ -537,21 +526,22 @@ const BiliAccountList: React.FC = () => {
         />
       </ModalForm>
 
+      {/* 片头视频弹窗 */}
       <Modal
-        title={`片头设置${introAccount?.account_name ? ` - ${introAccount.account_name}` : ''}`}
+        title={`片头视频${introAccount?.account_name ? ` · ${introAccount.account_name}` : ''}`}
         open={!!introAccount}
         onCancel={() => setIntroAccount(undefined)}
         footer={null}
         destroyOnClose
       >
         <Space direction="vertical" size={12} style={{ width: '100%' }}>
-          <div style={{ color: 'rgba(255,255,255,0.65)', fontSize: 13 }}>
-            上传片头视频后，该账号所有 B 站投稿的每个视频文件前都会自动拼接片头；不设置则不处理。
+          <div style={{ color: 'var(--lb-text-secondary)', fontSize: 13 }}>
+            设置片头后，该账号下所有 B 站投稿视频前都会自动拼接该片头；未设置则直接上传原视频。
           </div>
           <div>
             当前片头：
             {introAccount?.intro_video_path ? (
-              <Tag color="blue">
+              <Tag color="blue" className="lb-mono">
                 {introAccount.intro_video_path.split('/').pop()}
               </Tag>
             ) : (
@@ -564,7 +554,12 @@ const BiliAccountList: React.FC = () => {
                 .split('/')
                 .pop()}`}
               controls
-              style={{ width: '100%', maxHeight: 240, borderRadius: 6 }}
+              style={{
+                width: '100%',
+                maxHeight: 240,
+                borderRadius: 8,
+                background: '#000',
+              }}
             />
           ) : null}
           <Space>
@@ -586,9 +581,8 @@ const BiliAccountList: React.FC = () => {
                     ...introAccount,
                     intro_video_path: res.path,
                   });
-                  actionRef.current?.reload();
+                  fetchList();
                 } catch (e) {
-                  // 统一错误层已弹 toast
                   onError?.(e as Error);
                 } finally {
                   setIntroUploading(false);
@@ -605,8 +599,11 @@ const BiliAccountList: React.FC = () => {
             </Upload>
             {introAccount?.intro_video_path ? (
               <Popconfirm
-                title="确认移除片头？"
-                description="移除后该账号投稿不再拼接片头"
+                title="确认移除该账号片头？"
+                description="移除后后续投稿不再拼接片头"
+                okText="移除"
+                okButtonProps={{ danger: true }}
+                cancelText="取消"
                 onConfirm={handleRemoveIntro}
               >
                 <Button danger>移除片头</Button>
@@ -616,24 +613,26 @@ const BiliAccountList: React.FC = () => {
         </Space>
       </Modal>
 
+      {/* 充电档位弹窗 */}
       <Modal
-        title={`充电档位${upowerAccount?.account_name ? ` - ${upowerAccount.account_name}` : ''}`}
+        title={`充电专属档位${upowerAccount?.account_name ? ` · ${upowerAccount.account_name}` : ''}`}
         open={!!upowerAccount}
         onCancel={() => setUpowerAccount(undefined)}
         onOk={handleSaveUpower}
         confirmLoading={upowerSaving}
-        okText="保存"
+        okText="保存档位"
+        cancelText="取消"
         destroyOnClose
       >
         <Space direction="vertical" size={12} style={{ width: '100%' }}>
-          <div style={{ color: 'rgba(255,255,255,0.65)', fontSize: 13 }}>
-            选择该账号发充电专属视频时使用的档位。直播间需另外打开「充电投稿」才会生效；6 元档不能发专属视频。
+          <div style={{ color: 'var(--lb-text-secondary)', fontSize: 13 }}>
+            选择该账号发布「充电专属视频」时绑定的档位。直播间或手动投稿开启「充电投稿」后生效；6 元基础档不可用于专属视频。
           </div>
           <Select
             allowClear
             showSearch
             loading={upowerLoading}
-            placeholder={upowerLoading ? '正在拉取档位…' : '选择充电档位'}
+            placeholder={upowerLoading ? '正在从 B 站拉取档位…' : '选择充电档位'}
             value={upowerSelectedId}
             onChange={(value) => setUpowerSelectedId(value)}
             options={(() => {
@@ -658,16 +657,16 @@ const BiliAccountList: React.FC = () => {
             style={{ width: '100%' }}
           />
           {upowerHint ? (
-            <div style={{ color: 'rgba(255,255,255,0.55)', fontSize: 13 }}>
+            <div style={{ color: 'var(--lb-text-tertiary)', fontSize: 12 }}>
               {upowerHint}
               {upowerAccount?.upower_level_id
-                ? ` 当前已保存档位 ID：${upowerAccount.upower_level_id}`
+                ? `（当前已保存档位 ID：${upowerAccount.upower_level_id}）`
                 : ''}
             </div>
           ) : null}
         </Space>
       </Modal>
-    </>
+    </div>
   );
 };
 

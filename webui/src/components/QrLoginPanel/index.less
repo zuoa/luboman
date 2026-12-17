@@ -1,0 +1,82 @@
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--lb-border-secondary);
+  border-radius: var(--lb-radius);
+  background: var(--lb-bg-elevated);
+}
+
+.controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 6px 0 4px;
+}
+
+.qrFrame {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+  border-radius: var(--lb-radius);
+  background: #ffffff;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32);
+}
+
+.qrImg {
+  display: block;
+  width: 188px;
+  height: 188px;
+  object-fit: contain;
+}
+
+.placeholder {
+  width: 208px;
+  height: 208px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 16px;
+  border: 1px dashed var(--lb-border);
+  border-radius: var(--lb-radius);
+  background: var(--lb-bg-container);
+  color: var(--lb-text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.instruction {
+  margin-top: 12px;
+  color: var(--lb-text-secondary);
+  font-size: 13px;
+  text-align: center;
+  line-height: 1.5;
+}
+
+.statusRow {
+  margin-top: 8px;
+}
+
+.errorBox {
+  margin-top: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--lb-radius-sm);
+  background: var(--lb-error-soft);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  color: #fca5a5;
+  font-size: 12px;
+  text-align: center;
+  word-break: break-word;
+}

@@ -13,16 +13,26 @@ const LogoutButton: React.FC = () => {
   const onLogout = async () => {
     try {
       await services.Auth.logout({ skipErrorHandler: true });
-    } catch (error) {
+    } catch {
       // 即使接口失败也跳登录页（cookie 过期场景）
     }
     window.location.href = '/login';
   };
 
   return (
-    <Popconfirm title="确定退出登录？" onConfirm={onLogout} okText="退出" cancelText="取消">
+    <Popconfirm
+      title="确认退出当前会话？"
+      description="退出后需重新输入访问密码"
+      onConfirm={onLogout}
+      okText="退出登录"
+      cancelText="取消"
+    >
       <Tooltip title="退出登录">
-        <Button type="text" icon={<LogoutOutlined />} />
+        <Button
+          type="text"
+          icon={<LogoutOutlined />}
+          aria-label="退出登录"
+        />
       </Tooltip>
     </Popconfirm>
   );

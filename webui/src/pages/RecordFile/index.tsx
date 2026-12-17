@@ -1,42 +1,55 @@
+import PageHeader from '@/components/PageHeader';
 import services from '@/services/luboman';
+import {
+  boolFromFormValue,
+  extractBvid,
+  formatRelative,
+  formatRelativeMs,
+  getPlatformMeta,
+  humanDuration,
+  humanSize,
+  isBiliUploadInfo,
+  PLATFORM_OPTIONS,
+  STORAGE_LABELS,
+  STORAGE_PLATFORM_OPTIONS,
+} from '@/utils/format';
 import {
   CloudServerOutlined,
   CloudUploadOutlined,
-  DownloadOutlined,
-  PlayCircleOutlined,
+  DownOutlined,
   RedoOutlined,
   ReloadOutlined,
   ScissorOutlined,
+  SearchOutlined,
 } from '@ant-design/icons';
 import {
-  ActionType,
   ModalForm,
-  ProColumns,
   ProFormSelect,
   ProFormSwitch,
   ProFormText,
-  ProTable,
 } from '@ant-design/pro-components';
-import { history } from '@umijs/max';
+import { history, useSearchParams } from '@umijs/max';
 import {
   Alert,
-  Badge,
   Button,
+  Collapse,
+  DatePicker,
+  Dropdown,
   Empty,
+  Input,
   Modal,
+  Select,
   Space,
   Spin,
+  Switch,
+  Table,
   Tag,
   Tooltip,
   message,
+  notification,
 } from 'antd';
-import React, {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import type { MenuProps } from 'antd';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import FlvPlayer from './FlvPlayer';
 import styles from './index.less';
 
@@ -59,89 +72,10 @@ type RoomFilterKey = typeof ALL_ROOM_KEY | number;
 const RECORD_STATUS_RECORDING = 'RECORDING';
 const RECORD_STATUS_COMPLETED = 'COMPLETED';
 
-const STORAGE_PLATFORM_OPTIONS = [
-  { label: '夸克网盘', value: 'quark' },
-  { label: '阿里云盘', value: 'alipan' },
-  { label: '百度网盘', value: 'bdpan' },
-];
-const STORAGE_PLATFORM_LABELS: Record<string, string> = {
-  quark: '夸克网盘',
-  alipan: '阿里云盘',
-  bdpan: '百度网盘',
-};
-
-// 平台码 → 中文名（用于筛选项 + 来源展示）。Record 类型允许用字符串下标取值。
-const PLATFORM_VALUE_ENUM: Record<string, { text: string }> = {
-  douyin: { text: '抖音' },
-  douyu: { text: '斗鱼' },
-  huya: { text: '虎牙' },
-  bilibili: { text: 'B站' },
-  bili: { text: 'B站' },
-  kuaishou: { text: '快手' },
-  cc: { text: '网易CC' },
-  afreecatv: { text: 'SOOP' },
-  twitch: { text: 'Twitch' },
-  youtube: { text: 'YouTube' },
-};
-
-/** 字节 → 人类可读 */
-function humanSize(bytes?: number | null): string {
-  if (bytes == null) return '-';
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ['KB', 'MB', 'GB', 'TB'];
-  let v = bytes / 1024;
-  let i = 0;
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024;
-    i++;
-  }
-  return `${v.toFixed(v >= 10 ? 0 : 1)} ${units[i]}`;
-}
-
-function humanDuration(totalSeconds?: number | null): string {
-  const seconds = Math.max(0, Math.floor(totalSeconds || 0));
-  const hr = Math.floor(seconds / 3600);
-  const min = Math.floor((seconds % 3600) / 60);
-  const sec = seconds % 60;
-  if (hr > 0) return `${hr}时${min.toString().padStart(2, '0')}分`;
-  if (min > 0) return `${min}分${sec.toString().padStart(2, '0')}秒`;
-  return `${sec}秒`;
-}
-
-/** 毫秒时间戳 → 相对时间 */
-function relFromMs(ms: number): string {
-  const diff = Date.now() - ms;
-  if (diff < 0) return new Date(ms).toLocaleString();
-  const min = Math.floor(diff / 60000);
-  if (min < 1) return '刚刚';
-  if (min < 60) return `${min} 分钟前`;
-  const hr = Math.floor(min / 60);
-  if (hr < 24) return `${hr} 小时前`;
-  const day = Math.floor(hr / 24);
-  if (day < 30) return `${day} 天前`;
-  return new Date(ms).toLocaleDateString();
-}
-
-function relFromDateValue(value?: string | null): string {
-  if (!value) return '-';
-  const ms = new Date(value).getTime();
-  return Number.isNaN(ms) ? value : relFromMs(ms);
-}
-
-function boolFromFormValue(value: any, defaultValue: boolean): boolean {
-  if (value === undefined || value === null) return defaultValue;
-  if (typeof value === 'string') {
-    return !['false', '0', 'no', 'none', ''].includes(
-      value.trim().toLowerCase(),
-    );
-  }
-  return Boolean(value);
-}
-
 function roomSummaryName(room: API.RecordFileRoomSummary): string {
   return (
     room.room_name ||
-    (room.live_room_id ? `#${room.live_room_id}` : '未命名直播间')
+    (room.live_room_id ? `直播间 #${room.live_room_id}` : '未命名直播间')
   );
 }
 
@@ -149,56 +83,25 @@ function isRecordCompleted(row: API.RecordFileInfo): boolean {
   return (row.status || RECORD_STATUS_COMPLETED) === RECORD_STATUS_COMPLETED;
 }
 
-/** 是否为探测切片产出的记录（series_code 以 CLIP: 开头标记来源录像 id） */
 function isClipRecord(row: API.RecordFileInfo): boolean {
   return !!row.series_code && row.series_code.startsWith('CLIP:');
 }
 
-/** 浏览器原生 <video> 不支持 FLV，需走 flv.js；按路径后缀判断是否为 FLV。 */
 function isFlvRecord(row?: API.RecordFileInfo): boolean {
   if (!row) return false;
   const path = row.stream_url || row.video || row.filename || '';
   return /\.flv(?:$|\?)/i.test(path);
 }
 
-const BILI_UPLOAD_PLATFORMS = new Set([
-  'biliup-rs',
-  'biliup',
-  'biliup_cli',
-  'biliweb',
-  'bili_web',
-  'bili-web',
-]);
-
-function extractBvid(info?: any): string | undefined {
-  if (!info) return undefined;
-  const raw =
-    info.bvid ||
-    info.data?.bvid ||
-    info.result?.bvid ||
-    info.result?.raw_result?.bvid ||
-    info.result?.raw_result?.data?.bvid ||
-    info.avid_bvid;
-  if (typeof raw === 'string' && /^BV[0-9A-Za-z]{10}$/.test(raw)) return raw;
-  return undefined;
-}
-
-function isBiliUploadInfo(info?: any): boolean {
-  if (!info) return false;
-  if (BILI_UPLOAD_PLATFORMS.has(info.platform)) return true;
-  return !!extractBvid(info);
-}
-
-/** 防御性渲染 upload_info：B 站显示审核中/已发布，其它平台仍显示已投稿。 */
 function renderPublishStatus(info?: any) {
-  if (!info) return <span className={styles.muted}>未投稿</span>;
+  if (!info) return <span className="lb-muted">未投稿</span>;
   const bvid = extractBvid(info);
   if (isBiliUploadInfo(info)) {
     const published = info.publish_status === 'PUBLISHED';
     const tag = published ? (
-      <Tag color="green">已发布</Tag>
+      <Tag color="success">已发布</Tag>
     ) : (
-      <Tag color="processing">审核中</Tag>
+      <Tag color="warning">审核中</Tag>
     );
     if (bvid) {
       return (
@@ -206,6 +109,7 @@ function renderPublishStatus(info?: any) {
           href={`https://www.bilibili.com/video/${bvid}`}
           target="_blank"
           rel="noopener noreferrer"
+          title={`前往 B 站查看 ${bvid}`}
         >
           {tag}
         </a>
@@ -213,7 +117,7 @@ function renderPublishStatus(info?: any) {
     }
     return tag;
   }
-  const tag = <Tag color="green">已投稿</Tag>;
+  const tag = <Tag color="success">已投稿</Tag>;
   if (bvid) {
     return (
       <a
@@ -229,14 +133,41 @@ function renderPublishStatus(info?: any) {
 }
 
 const RecordFileList: React.FC = () => {
-  const actionRef = useRef<ActionType>();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  // 左侧直播间汇总
   const [roomSummary, setRoomSummary] = useState<API.RecordFileRoomSummary[]>(
     [],
   );
   const [roomsLoading, setRoomsLoading] = useState(false);
-  const [activeRoomKey, setActiveRoomKey] =
-    useState<RoomFilterKey>(ALL_ROOM_KEY);
-  const [summaryExistsOnly, setSummaryExistsOnly] = useState(true);
+  const [roomSearch, setRoomSearch] = useState('');
+
+  // 从 URL 初始化房间上下文（支持跨页面跳转和刷新保留）
+  const [activeRoomKey, setActiveRoomKey] = useState<RoomFilterKey>(() => {
+    const rid = searchParams.get('roomId');
+    if (rid && !Number.isNaN(Number(rid))) return Number(rid);
+    return ALL_ROOM_KEY;
+  });
+
+  // 筛选条件
+  const [keyword, setKeyword] = useState(() => searchParams.get('keyword') || '');
+  const [appliedKeyword, setAppliedKeyword] = useState(
+    () => searchParams.get('keyword') || '',
+  );
+  const [platform, setPlatform] = useState<string | undefined>(
+    () => searchParams.get('platform') || undefined,
+  );
+  const [dateStr, setDateStr] = useState<string | undefined>();
+  const [existsOnly, setExistsOnly] = useState(true);
+
+  // 列表数据与分页
+  const [dataSource, setDataSource] = useState<API.RecordFileInfo[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
+  const [loading, setLoading] = useState(false);
+
+  // 勾选与弹窗
   const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
   const [selectedRows, setSelectedRows] = useState<API.RecordFileInfo[]>([]);
   const [publishOpen, setPublishOpen] = useState(false);
@@ -250,10 +181,7 @@ const RecordFileList: React.FC = () => {
 
   const activeRoomId =
     activeRoomKey === ALL_ROOM_KEY ? undefined : activeRoomKey;
-  const tableParams = useMemo(
-    () => ({ roomDimension: activeRoomKey }),
-    [activeRoomKey],
-  );
+
   const activeRoom = useMemo(
     () =>
       activeRoomId == null
@@ -261,13 +189,29 @@ const RecordFileList: React.FC = () => {
         : roomSummary.find((room) => room.live_room_id === activeRoomId),
     [activeRoomId, roomSummary],
   );
+
   const totalFileCount = useMemo(
     () => roomSummary.reduce((sum, room) => sum + (room.file_count || 0), 0),
     [roomSummary],
   );
+
+  const filteredRooms = useMemo(() => {
+    const valid = roomSummary.filter((r) => typeof r.live_room_id === 'number');
+    const kw = roomSearch.trim().toLowerCase();
+    if (!kw) return valid;
+    return valid.filter((r) =>
+      roomSummaryName(r).toLowerCase().includes(kw),
+    );
+  }, [roomSummary, roomSearch]);
+
   const hasRecordingSelection = selectedRows.some(
     (row) => !isRecordCompleted(row),
   );
+  const clipEligible =
+    selectedRows.length > 0 &&
+    !hasRecordingSelection &&
+    selectedRows.every((row) => row.id != null && row.exists);
+
   const playUrl = playTarget ? getRecordFileStreamUrl(playTarget) : undefined;
 
   const publishDefaultRoomId = useMemo(() => {
@@ -282,11 +226,11 @@ const RecordFileList: React.FC = () => {
     return roomIds.length === 1 ? roomIds[0] : undefined;
   }, [activeRoomId, publishTarget]);
 
-  const fetchRoomSummary = useCallback(async (existsOnly = true) => {
+  const fetchRoomSummary = useCallback(async (onlyExists: boolean) => {
     setRoomsLoading(true);
     try {
       const list = await listRecordFileRoomSummary({
-        exists_only: existsOnly,
+        exists_only: onlyExists,
       });
       setRoomSummary(Array.isArray(list) ? list : []);
     } catch {
@@ -296,9 +240,66 @@ const RecordFileList: React.FC = () => {
     }
   }, []);
 
+  const fetchList = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await listRecordFile({
+        page,
+        page_size: pageSize,
+        live_room_id: activeRoomId,
+        platform,
+        keyword: appliedKeyword || undefined,
+        date: dateStr,
+        exists_only: existsOnly,
+      });
+      setDataSource(res?.list || []);
+      setTotal(res?.total || 0);
+    } catch {
+      setDataSource([]);
+      setTotal(0);
+    } finally {
+      setLoading(false);
+    }
+  }, [page, pageSize, activeRoomId, platform, appliedKeyword, dateStr, existsOnly]);
+
   useEffect(() => {
-    fetchRoomSummary(true);
-  }, [fetchRoomSummary]);
+    fetchRoomSummary(existsOnly);
+  }, [fetchRoomSummary, existsOnly]);
+
+  useEffect(() => {
+    fetchList();
+  }, [fetchList]);
+
+  const clearSelection = () => {
+    setSelectedRowKeys([]);
+    setSelectedRows([]);
+  };
+
+  const switchRoom = (roomKey: RoomFilterKey) => {
+    setActiveRoomKey(roomKey);
+    setPage(1);
+    clearSelection();
+    const next = new URLSearchParams(searchParams);
+    if (roomKey === ALL_ROOM_KEY) {
+      next.delete('roomId');
+    } else {
+      next.set('roomId', String(roomKey));
+    }
+    setSearchParams(next, { replace: true });
+  };
+
+  const reloadAll = () => {
+    fetchRoomSummary(existsOnly);
+    fetchList();
+  };
+
+  const resetFilters = () => {
+    setKeyword('');
+    setAppliedKeyword('');
+    setPlatform(undefined);
+    setDateStr(undefined);
+    setPage(1);
+  };
 
   const openPublish = async (
     rows: API.RecordFileInfo[],
@@ -343,7 +344,7 @@ const RecordFileList: React.FC = () => {
     setPublishTarget(rows);
     let inferred: string | undefined;
     try {
-      const list = await listLiveRoom();
+      const list = await listLiveRoom({ skipErrorHandler: true });
       const roomIds = new Set(
         rows
           .map((row) => row.live_room_id)
@@ -374,30 +375,18 @@ const RecordFileList: React.FC = () => {
     setPlayTarget(row);
   };
 
-  const clearSelection = () => {
-    setSelectedRowKeys([]);
-    setSelectedRows([]);
-  };
-
-  const switchRoom = (roomKey: RoomFilterKey) => {
-    setActiveRoomKey(roomKey);
-    clearSelection();
-  };
-
-  const reloadRecordFiles = () => {
-    fetchRoomSummary(summaryExistsOnly);
-    actionRef.current?.reload();
-  };
-
-  const handleDetectDanceClip = () => {
-    const target = selectedRows.filter(
+  const triggerDetectDanceClip = (rows: API.RecordFileInfo[]) => {
+    const target = rows.filter(
       (row) => row.id != null && row.exists && isRecordCompleted(row),
     );
-    if (!target.length) return;
+    if (!target.length) {
+      message.warning('仅支持对已完成的本地数据库录像发起切片探测');
+      return;
+    }
     Modal.confirm({
       title: `探测三分屏舞蹈片段（${target.length} 个文件）`,
       content:
-        '将检测所选录像中的三分屏（舞蹈）画面并自动切片，任务异步执行，可在「切片任务」页查看进度；切片产出会出现在文件管理列表中。',
+        '将检测所选录像中的三分屏舞蹈画面并自动切片，任务在后台异步执行，产出的切片会自动出现在本列表中。',
       okText: '开始探测',
       cancelText: '取消',
       onOk: async () => {
@@ -406,16 +395,45 @@ const RecordFileList: React.FC = () => {
             file_ids: target.map((row) => row.id as number),
           });
           clearSelection();
-          Modal.success({
-            title: '切片任务已创建',
-            content: `任务 ID：${res.task_id}，共 ${res.file_count} 个文件。`,
-            okText: '查看切片任务',
-            onOk: () => history.push('/clipTask'),
+          notification.success({
+            message: '切片探测任务已入队',
+            description: `任务 ID：${res.task_id}，共 ${res.file_count} 个文件。`,
+            btn: (
+              <Button
+                type="primary"
+                size="small"
+                onClick={() => {
+                  notification.destroy();
+                  history.push('/tasks/clips');
+                }}
+              >
+                查看进度
+              </Button>
+            ),
           });
         } catch {
           // 统一错误层已弹 toast
         }
       },
+    });
+  };
+
+  const notifyTaskCreated = (title: string, description: string) => {
+    notification.success({
+      message: title,
+      description,
+      btn: (
+        <Button
+          type="primary"
+          size="small"
+          onClick={() => {
+            notification.destroy();
+            history.push('/tasks/submissions');
+          }}
+        >
+          查看投稿任务
+        </Button>
+      ),
     });
   };
 
@@ -428,7 +446,6 @@ const RecordFileList: React.FC = () => {
       message.warning('录制中的文件不能发布');
       return false;
     }
-    // 后端单次调用只接受 file_ids 或 videos：全部有 id 用 file_ids，否则统一用 video 路径
     const allHaveId = target.length > 0 && target.every((r) => r.id != null);
     const roomData = room_data
       ? Object.fromEntries(
@@ -450,25 +467,23 @@ const RecordFileList: React.FC = () => {
       });
       const taskCount = res.tasks?.length ?? 0;
       const errCount = res.errors?.length ?? 0;
-      const resetHint = resetTimestamps
-        ? '，将先重置时间戳再上传'
-        : '';
+      const resetHint = resetTimestamps ? '（将先重置时间戳）' : '';
       if (errCount > 0) {
         message.warning(
-          `已创建 ${taskCount} 个投稿任务${resetHint}，${errCount} 个模板失败：${res.errors
+          `已创建 ${taskCount} 个任务${resetHint}，${errCount} 个模板失败：${res.errors
             .map((e) => `模板 ${e.bili_upload_template_id}(${e.error})`)
             .join('；')}`,
         );
       } else {
-        message.success(
-          `已创建 ${taskCount} 个投稿任务${resetHint}（${bili_upload_template_ids.length} 个模板 × ${target.length} 个文件）`,
+        notifyTaskCreated(
+          'B 站投稿任务已创建',
+          `共创建 ${taskCount} 个任务${resetHint}（${bili_upload_template_ids.length} 个模板 × ${target.length} 个文件）`,
         );
       }
       clearSelection();
-      actionRef.current?.reload();
+      fetchList();
       return true;
     } catch {
-      // 统一错误层已弹 toast
       return false;
     }
   };
@@ -480,7 +495,6 @@ const RecordFileList: React.FC = () => {
       message.warning('录制中的文件不能发布');
       return false;
     }
-    // 后端单次调用只接受 file_ids 或 videos：全部有 id 用 file_ids，否则统一用 video 路径
     const allHaveId = target.length > 0 && target.every((r) => r.id != null);
     const roomData = room_data
       ? Object.fromEntries(
@@ -507,15 +521,15 @@ const RecordFileList: React.FC = () => {
             .join('；')}`,
         );
       } else {
-        message.success(
-          `已创建 ${taskCount} 个抖音投稿任务（${douyin_upload_template_ids.length} 个模板 × ${target.length} 个文件）`,
+        notifyTaskCreated(
+          '抖音投稿任务已创建',
+          `共创建 ${taskCount} 个任务（${douyin_upload_template_ids.length} 个模板 × ${target.length} 个文件）`,
         );
       }
       clearSelection();
-      actionRef.current?.reload();
+      fetchList();
       return true;
     } catch {
-      // 统一错误层已弹 toast
       return false;
     }
   };
@@ -538,169 +552,100 @@ const RecordFileList: React.FC = () => {
       });
       const taskCount = res.tasks?.length ?? 0;
       const platformName =
-        STORAGE_PLATFORM_LABELS[upload_storage_platform] ||
-        upload_storage_platform;
-      message.success(
-        `已创建 ${taskCount} 个网盘上传任务（${platformName} × ${target.length} 个文件）`,
+        STORAGE_LABELS[upload_storage_platform] || upload_storage_platform;
+      notifyTaskCreated(
+        '网盘上传任务已创建',
+        `共创建 ${taskCount} 个任务（${platformName} × ${target.length} 个文件）`,
       );
       clearSelection();
-      actionRef.current?.reload();
+      fetchList();
       return true;
     } catch {
       return false;
     }
   };
 
-  const columns: ProColumns<API.RecordFileInfo>[] = [
-    // ---------- 仅筛选项（不在表格显示）----------
+  const rowDispatchMenu = (r: API.RecordFileInfo): MenuProps['items'] => [
     {
-      title: '平台',
-      dataIndex: 'platform',
-      valueType: 'select',
-      valueEnum: PLATFORM_VALUE_ENUM,
-      hideInTable: true,
+      key: 'bili',
+      icon: <CloudUploadOutlined />,
+      label: '发布到 B 站',
+      onClick: () => openPublish([r]),
     },
     {
-      title: '关键词',
-      dataIndex: 'keyword',
-      valueType: 'text',
-      hideInTable: true,
-      fieldProps: { placeholder: '搜索文件名 / 房间名 / 路径' },
+      key: 'biliReset',
+      icon: <RedoOutlined />,
+      label: '重置时间戳后投 B 站',
+      onClick: () => openPublish([r], true),
     },
     {
-      title: '日期',
-      dataIndex: 'date',
-      valueType: 'date',
-      hideInTable: true,
+      key: 'douyin',
+      icon: <CloudUploadOutlined />,
+      label: '发布到抖音',
+      onClick: () => openPublishDouyin([r]),
     },
     {
-      title: '仅磁盘存在',
-      dataIndex: 'exists_only',
-      valueType: 'switch',
-      hideInTable: true,
-      formItemProps: { initialValue: true },
+      key: 'storage',
+      icon: <CloudServerOutlined />,
+      label: '存到网盘',
+      onClick: () => openPublishStorage([r]),
     },
-    // ---------- 表格列 ----------
+    { type: 'divider' },
     {
-      title: '文件名',
-      dataIndex: 'filename',
-      ellipsis: true,
-      search: false,
-      render: (_, r) => (
-        <Tooltip title={r.video}>
-          <span>{r.filename || r.video}</span>
-        </Tooltip>
-      ),
-    },
-    {
-      title: '房间 / 平台',
-      search: false,
-      width: 170,
-      render: (_, r) => (
-        <Space direction="vertical" size={0}>
-          <span>{r.room_name || <span className={styles.muted}>-</span>}</span>
-          <Tag>
-            {PLATFORM_VALUE_ENUM[r.room_platform || '']?.text ||
-              r.room_platform ||
-              '-'}
-          </Tag>
-        </Space>
-      ),
-    },
-    {
-      title: '状态',
-      dataIndex: 'status',
-      width: 90,
-      search: false,
-      render: (_, r) =>
-        r.status === RECORD_STATUS_RECORDING ? (
-          <Tag color="processing">录制中</Tag>
-        ) : (
-          <Tag color="success">已完成</Tag>
-        ),
-    },
-    {
-      title: '录制时长',
-      dataIndex: 'duration_seconds',
-      width: 110,
-      search: false,
-      render: (_, r) => humanDuration(r.duration_seconds),
-    },
-    {
-      title: '大小',
-      dataIndex: 'size',
-      width: 100,
-      search: false,
-      align: 'right',
-      render: (_, r) => humanSize(r.size),
-    },
-    {
-      title: '修改时间',
-      dataIndex: 'mtime',
-      width: 140,
-      search: false,
-      render: (_, r) =>
-        r.mtime ? (
-          <Tooltip title={new Date(r.mtime * 1000).toLocaleString()}>
-            <span>{relFromMs(r.mtime * 1000)}</span>
-          </Tooltip>
-        ) : (
-          '-'
-        ),
-    },
-    {
-      title: '来源',
-      dataIndex: 'source',
-      width: 110,
-      search: false,
-      render: (_, r) => (
-        <Space size={4}>
-          <Tag color={r.source === 'database' ? 'blue' : undefined}>
-            {r.source === 'database' ? '数据库' : '磁盘'}
-          </Tag>
-          {isClipRecord(r) ? <Tag color="purple">切片</Tag> : null}
-        </Space>
-      ),
-    },
-    {
-      title: '发布状态',
-      dataIndex: 'upload_info',
-      width: 100,
-      search: false,
-      render: (_, r) => renderPublishStatus(r.upload_info),
-    },
-    {
-      title: '操作',
-      valueType: 'option',
-      width: 280,
-      search: false,
-      render: (_, r) => {
-        const canOperate = r.id != null && r.exists && isRecordCompleted(r);
-        if (!canOperate) {
-          return <span className={styles.muted}>不可操作</span>;
-        }
-        return (
-          <Space size={8}>
-            <a onClick={() => openPlayer(r)}>播放</a>
-            <a href={getRecordFileDownloadUrl(r)}>下载</a>
-            <a onClick={() => openPublish([r])}>发布</a>
-            <a onClick={() => openPublish([r], true)}>重置投稿</a>
-            <a onClick={() => openPublishDouyin([r])}>投抖音</a>
-            <a onClick={() => openPublishStorage([r])}>存网盘</a>
-          </Space>
-        );
-      },
+      key: 'clip',
+      icon: <ScissorOutlined />,
+      label: '探测舞蹈切片',
+      onClick: () => triggerDetectDanceClip([r]),
     },
   ];
 
   return (
-    <>
+    <div className="lb-page">
+      <PageHeader
+        title="录像与切片"
+        subtitle={
+          activeRoom
+            ? `当前筛选：${roomSummaryName(activeRoom)} · 共 ${total} 个文件`
+            : `全部直播间本地媒体库 · 共 ${total} 个文件`
+        }
+        extra={
+          <Space size={12} wrap>
+            <label className={styles.existsToggle}>
+              <span>仅磁盘存在</span>
+              <Switch
+                size="small"
+                checked={existsOnly}
+                onChange={(checked) => {
+                  setExistsOnly(checked);
+                  setPage(1);
+                }}
+              />
+            </label>
+            <Button icon={<ReloadOutlined />} loading={loading} onClick={reloadAll}>
+              刷新
+            </Button>
+          </Space>
+        }
+      />
+
       <div className={styles.pageShell}>
-        <aside className={styles.roomPanel}>
+        {/* 左侧直播间筛选栏（中性数字胶囊，消除红色错误角标误导） */}
+        <aside className={styles.roomPanel} aria-label="按直播间筛选">
           <div className={styles.roomPanelHeader}>
             <span>直播间</span>
             {roomsLoading ? <Spin size="small" /> : null}
           </div>
+          {roomSummary.length > 5 ? (
+            <Input
+              size="small"
+              allowClear
+              prefix={<SearchOutlined className="lb-muted" />}
+              placeholder="筛选直播间"
+              value={roomSearch}
+              onChange={(e) => setRoomSearch(e.target.value)}
+              className={styles.roomSearch}
+            />
+          ) : null}
           <div className={styles.roomList}>
             <button
               type="button"
@@ -711,242 +656,327 @@ const RecordFileList: React.FC = () => {
             >
               <div className={styles.roomItemTop}>
                 <span className={styles.roomItemName}>全部录像</span>
-                <Badge count={totalFileCount} overflowCount={9999} showZero />
+                <span className={`${styles.countPill} lb-num`}>
+                  {totalFileCount}
+                </span>
               </div>
               <div className={styles.roomItemMeta}>
-                {roomSummary.length} 个直播间
+                <span>{roomSummary.length} 个直播间</span>
               </div>
             </button>
-            {roomSummary.length ? (
-              roomSummary
-                .filter((room) => typeof room.live_room_id === 'number')
-                .map((room) => {
-                  const roomId = room.live_room_id as number;
-                  const active = activeRoomKey === roomId;
-                  return (
-                    <button
-                      key={roomId}
-                      type="button"
-                      className={`${styles.roomItem} ${
-                        active ? styles.roomItemActive : ''
-                      }`}
-                      onClick={() => switchRoom(roomId)}
-                    >
-                      <div className={styles.roomItemTop}>
-                        <span
-                          className={styles.roomItemName}
-                          title={roomSummaryName(room)}
-                        >
-                          {roomSummaryName(room)}
-                        </span>
-                        <Badge
-                          count={room.file_count || 0}
-                          overflowCount={9999}
-                          showZero
-                        />
-                      </div>
-                      <div className={styles.roomItemMeta}>
-                        <span>
-                          {PLATFORM_VALUE_ENUM[room.room_platform || '']
-                            ?.text ||
-                            room.room_platform ||
-                            '未知平台'}
-                        </span>
-                        <span>{relFromDateValue(room.last_begin_time)}</span>
-                      </div>
-                    </button>
-                  );
-                })
+
+            {filteredRooms.length ? (
+              filteredRooms.map((room) => {
+                const roomId = room.live_room_id as number;
+                const active = activeRoomKey === roomId;
+                const plat = getPlatformMeta(room.room_platform);
+                return (
+                  <button
+                    key={roomId}
+                    type="button"
+                    className={`${styles.roomItem} ${
+                      active ? styles.roomItemActive : ''
+                    }`}
+                    onClick={() => switchRoom(roomId)}
+                  >
+                    <div className={styles.roomItemTop}>
+                      <span
+                        className={styles.roomItemName}
+                        title={roomSummaryName(room)}
+                      >
+                        {room.live_state === 1 ? (
+                          <span className={styles.liveTinyDot} title="直播中" />
+                        ) : null}
+                        {roomSummaryName(room)}
+                      </span>
+                      <span className={`${styles.countPill} lb-num`}>
+                        {room.file_count || 0}
+                      </span>
+                    </div>
+                    <div className={styles.roomItemMeta}>
+                      <span>{plat.label}</span>
+                      <span className="lb-num">
+                        {formatRelative(room.last_begin_time) || '-'}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })
             ) : (
               <Empty
                 image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description="暂无直播间"
+                description="暂无匹配直播间"
               />
             )}
           </div>
         </aside>
 
+        {/* 右侧主体：单行筛选条 + 勾选上下文批量操作坞 + 自适应宽表 */}
         <div className={styles.tablePanel}>
-          <ProTable<API.RecordFileInfo>
-            headerTitle={
-              activeRoom
-                ? `${roomSummaryName(activeRoom)} · 录像文件`
-                : '全部录像文件'
-            }
-            actionRef={actionRef}
-            rowKey="video"
-            params={tableParams}
-            search={{ labelWidth: 80, defaultCollapsed: false }}
-            pagination={{
-              pageSize: 50,
-              showSizeChanger: true,
-              pageSizeOptions: ['20', '50', '100', '200'],
-            }}
-            size="middle"
-            options={false}
-            rowSelection={{
-              selectedRowKeys,
-              onChange: (keys, rows) => {
-                setSelectedRowKeys(keys);
-                setSelectedRows(rows);
-              },
-            }}
-            tableAlertRender={({ selectedRowKeys: keys }) =>
-              `已选 ${keys.length} 个文件`
-            }
-            tableAlertOptionRender={() => (
-              <Space>
-                <a onClick={clearSelection}>取消选择</a>
+          <div className={styles.filterBar}>
+            <Input
+              allowClear
+              prefix={<SearchOutlined className="lb-muted" />}
+              placeholder="搜索文件名 / 房间名，回车查询"
+              value={keyword}
+              onChange={(e) => {
+                setKeyword(e.target.value);
+                if (!e.target.value) {
+                  setAppliedKeyword('');
+                  setPage(1);
+                }
+              }}
+              onPressEnter={() => {
+                setAppliedKeyword(keyword.trim());
+                setPage(1);
+              }}
+              className={styles.keywordInput}
+            />
+            <Select
+              allowClear
+              placeholder="全部平台"
+              value={platform}
+              onChange={(v) => {
+                setPlatform(v);
+                setPage(1);
+              }}
+              options={PLATFORM_OPTIONS}
+              className={styles.selectSmall}
+            />
+            <DatePicker
+              placeholder="录制日期"
+              onChange={(_, str) => {
+                setDateStr(typeof str === 'string' && str ? str : undefined);
+                setPage(1);
+              }}
+              className={styles.dateInput}
+            />
+            <Button
+              type="primary"
+              ghost
+              onClick={() => {
+                setAppliedKeyword(keyword.trim());
+                setPage(1);
+              }}
+            >
+              查询
+            </Button>
+            {appliedKeyword || platform || dateStr ? (
+              <Button type="link" size="small" onClick={resetFilters}>
+                清空筛选
+              </Button>
+            ) : null}
+          </div>
+
+          {/* 上下文批量操作坞：仅勾选时出现，清晰反馈已选数量与禁用原因 */}
+          {selectedRows.length > 0 ? (
+            <div className={styles.batchBar}>
+              <div className={styles.batchSummary}>
+                <span className="lb-num">
+                  已选 <strong>{selectedRows.length}</strong> 个文件
+                </span>
+                {hasRecordingSelection ? (
+                  <Tag color="warning">含录制中文件，暂不可发布或切片</Tag>
+                ) : null}
+                <Button type="link" size="small" onClick={clearSelection}>
+                  取消选择
+                </Button>
+              </div>
+              <Space size={8} wrap>
+                <Button
+                  size="small"
+                  type="primary"
+                  icon={<CloudUploadOutlined />}
+                  disabled={hasRecordingSelection}
+                  onClick={() => openPublish(selectedRows)}
+                >
+                  发 B 站
+                </Button>
+                <Button
+                  size="small"
+                  icon={<RedoOutlined />}
+                  disabled={hasRecordingSelection}
+                  onClick={() => openPublish(selectedRows, true)}
+                >
+                  重置后投 B 站
+                </Button>
+                <Button
+                  size="small"
+                  icon={<CloudUploadOutlined />}
+                  disabled={hasRecordingSelection}
+                  onClick={() => openPublishDouyin(selectedRows)}
+                >
+                  发抖音
+                </Button>
+                <Button
+                  size="small"
+                  icon={<CloudServerOutlined />}
+                  disabled={hasRecordingSelection}
+                  onClick={() => openPublishStorage(selectedRows)}
+                >
+                  存网盘
+                </Button>
+                <Button
+                  size="small"
+                  icon={<ScissorOutlined />}
+                  disabled={!clipEligible}
+                  onClick={() => triggerDetectDanceClip(selectedRows)}
+                >
+                  探测切片
+                </Button>
               </Space>
-            )}
-            toolBarRender={() => [
-              <Button
-                key="reload"
-                icon={<ReloadOutlined />}
-                onClick={reloadRecordFiles}
-              >
-                刷新
-              </Button>,
-              <Button
-                key="play"
-                icon={<PlayCircleOutlined />}
-                disabled={
-                  selectedRows.length !== 1 ||
-                  selectedRows[0]?.id == null ||
-                  !selectedRows[0]?.exists ||
-                  !isRecordCompleted(selectedRows[0])
-                }
-                onClick={() => openPlayer(selectedRows[0])}
-              >
-                播放
-              </Button>,
-              <Button
-                key="download"
-                icon={<DownloadOutlined />}
-                disabled={
-                  selectedRows.length !== 1 ||
-                  selectedRows[0]?.id == null ||
-                  !selectedRows[0]?.exists ||
-                  !isRecordCompleted(selectedRows[0])
-                }
-                onClick={() => {
-                  const url = getRecordFileDownloadUrl(selectedRows[0]);
-                  if (url) window.location.href = url;
-                }}
-              >
-                下载
-              </Button>,
-              <Button
-                key="detect"
-                icon={<ScissorOutlined />}
-                disabled={
-                  !selectedRows.length ||
-                  hasRecordingSelection ||
-                  selectedRows.some((row) => row.id == null || !row.exists)
-                }
-                title="检测所选录像中的三分屏（舞蹈）画面并自动切片"
-                onClick={handleDetectDanceClip}
-              >
-                探测
-                {selectedRows.length ? ` (${selectedRows.length})` : ''}
-              </Button>,
-              <Button
-                key="publish"
-                type="primary"
-                icon={<CloudUploadOutlined />}
-                disabled={!selectedRows.length || hasRecordingSelection}
-                title={
-                  hasRecordingSelection ? '录制中的文件不能发布' : undefined
-                }
-                onClick={() => openPublish(selectedRows)}
-              >
-                发布到 B 站
-                {selectedRows.length ? ` (${selectedRows.length})` : ''}
-              </Button>,
-              <Button
-                key="publishReset"
-                icon={<RedoOutlined />}
-                disabled={!selectedRows.length || hasRecordingSelection}
-                title={
-                  hasRecordingSelection
-                    ? '录制中的文件不能发布'
-                    : '先重置音频时间戳再投稿，用于补投因 ts 跳变被拒的录像'
-                }
-                onClick={() => openPublish(selectedRows, true)}
-              >
-                重置后投稿
-                {selectedRows.length ? ` (${selectedRows.length})` : ''}
-              </Button>,
-              <Button
-                key="publishDouyin"
-                icon={<CloudUploadOutlined />}
-                disabled={!selectedRows.length || hasRecordingSelection}
-                title={
-                  hasRecordingSelection ? '录制中的文件不能发布' : undefined
-                }
-                onClick={() => openPublishDouyin(selectedRows)}
-              >
-                发布到抖音
-                {selectedRows.length ? ` (${selectedRows.length})` : ''}
-              </Button>,
-              <Button
-                key="publishStorage"
-                icon={<CloudServerOutlined />}
-                disabled={!selectedRows.length || hasRecordingSelection}
-                title={
-                  hasRecordingSelection ? '录制中的文件不能上传网盘' : undefined
-                }
-                onClick={() => openPublishStorage(selectedRows)}
-              >
-                存到网盘
-                {selectedRows.length ? ` (${selectedRows.length})` : ''}
-              </Button>,
-            ]}
-            request={async (params) => {
-              try {
-                const {
-                  current = 1,
-                  pageSize = 50,
-                  platform,
-                  keyword,
-                  date,
-                  exists_only,
-                } = params as any;
-                const effectiveExistsOnly = boolFromFormValue(
-                  exists_only,
-                  true,
-                );
-                if (effectiveExistsOnly !== summaryExistsOnly) {
-                  setSummaryExistsOnly(effectiveExistsOnly);
-                  fetchRoomSummary(effectiveExistsOnly);
-                }
-                const dateStr =
-                  date && typeof date.format === 'function'
-                    ? date.format('YYYY-MM-DD')
-                    : date || undefined;
-                const res = await listRecordFile({
-                  page: current,
-                  page_size: pageSize,
-                  live_room_id: activeRoomId,
-                  platform,
-                  keyword,
-                  date: dateStr,
-                  exists_only: effectiveExistsOnly,
-                });
-                return {
-                  data: res?.list || [],
-                  total: res?.total || 0,
-                  success: true,
-                };
-              } catch {
-                return { data: [], total: 0, success: false };
-              }
-            }}
-            columns={columns}
-          />
+            </div>
+          ) : null}
+
+          <div className="lb-panel">
+            <Table<API.RecordFileInfo>
+              rowKey="video"
+              loading={loading}
+              dataSource={dataSource}
+              size="middle"
+              tableLayout="fixed"
+              scroll={{ x: 820 }}
+              rowSelection={{
+                selectedRowKeys,
+                onChange: (keys, rows) => {
+                  setSelectedRowKeys(keys);
+                  setSelectedRows(rows);
+                },
+              }}
+              pagination={{
+                current: page,
+                pageSize,
+                total,
+                showSizeChanger: true,
+                pageSizeOptions: ['20', '50', '100', '200'],
+                showTotal: (t) => `共 ${t} 个文件`,
+                onChange: (nextPage, nextSize) => {
+                  setPage(nextPage);
+                  setPageSize(nextSize);
+                },
+              }}
+              columns={[
+                {
+                  title: '文件与来源',
+                  dataIndex: 'filename',
+                  ellipsis: true,
+                  width: 270,
+                  render: (_, r) => {
+                    const plat = getPlatformMeta(r.room_platform);
+                    return (
+                      <div className={styles.fileCell}>
+                        <Tooltip title={r.video}>
+                          <div className={styles.fileName}>
+                            {r.filename || r.video}
+                          </div>
+                        </Tooltip>
+                        <div className={styles.fileSub}>
+                          <span>{r.room_name || '未知房间'}</span>
+                          <Tag color={plat.color} className={styles.miniTag}>
+                            {plat.label}
+                          </Tag>
+                          {isClipRecord(r) ? (
+                            <Tag color="purple" className={styles.miniTag}>
+                              舞蹈切片
+                            </Tag>
+                          ) : null}
+                          {r.source === 'disk' ? (
+                            <Tag className={styles.miniTag}>仅磁盘</Tag>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  },
+                },
+                {
+                  title: '状态',
+                  dataIndex: 'status',
+                  width: 78,
+                  render: (_, r) =>
+                    r.status === RECORD_STATUS_RECORDING ? (
+                      <Tag color="cyan">录制中</Tag>
+                    ) : (
+                      <Tag color="success">已完成</Tag>
+                    ),
+                },
+                {
+                  title: '时长 / 大小',
+                  width: 102,
+                  render: (_, r) => (
+                    <div className={`${styles.metaStack} lb-num`}>
+                      <span>{humanDuration(r.duration_seconds)}</span>
+                      <span className="lb-muted">{humanSize(r.size)}</span>
+                    </div>
+                  ),
+                },
+                {
+                  title: '修改时间',
+                  dataIndex: 'mtime',
+                  width: 90,
+                  render: (_, r) =>
+                    r.mtime ? (
+                      <Tooltip title={new Date(r.mtime * 1000).toLocaleString()}>
+                        <span className="lb-muted lb-num">
+                          {formatRelativeMs(r.mtime * 1000)}
+                        </span>
+                      </Tooltip>
+                    ) : (
+                      <span className="lb-muted">-</span>
+                    ),
+                },
+                {
+                  title: '发布状态',
+                  dataIndex: 'upload_info',
+                  width: 84,
+                  render: (_, r) => renderPublishStatus(r.upload_info),
+                },
+                {
+                  title: '操作',
+                  key: 'actions',
+                  width: 146,
+                  render: (_, r) => {
+                    const canOperate =
+                      r.id != null && r.exists && isRecordCompleted(r);
+                    if (!canOperate) {
+                      return (
+                        <Tooltip
+                          title={
+                            !isRecordCompleted(r)
+                              ? '文件正在录制中，录制完成后可播放与投稿'
+                              : !r.exists
+                                ? '本地磁盘文件已不存在'
+                                : '未入库磁盘文件，请通过多选批量投稿'
+                          }
+                        >
+                          <span className="lb-muted" style={{ whiteSpace: 'nowrap' }}>
+                            暂不可操作
+                          </span>
+                        </Tooltip>
+                      );
+                    }
+                    return (
+                      <Space size={10} style={{ whiteSpace: 'nowrap' }}>
+                        <a onClick={() => openPlayer(r)}>播放</a>
+                        <a href={getRecordFileDownloadUrl(r)}>下载</a>
+                        <Dropdown
+                          menu={{ items: rowDispatchMenu(r) }}
+                          trigger={['click']}
+                        >
+                          <a onClick={(e) => e.preventDefault()}>
+                            分发 <DownOutlined style={{ fontSize: 10 }} />
+                          </a>
+                        </Dropdown>
+                      </Space>
+                    );
+                  },
+                },
+              ]}
+            />
+          </div>
         </div>
       </div>
 
+      {/* 在线播放弹窗 */}
       <Modal
         title={playTarget?.filename || '在线播放'}
         width={900}
@@ -968,12 +998,15 @@ const RecordFileList: React.FC = () => {
             />
           )
         ) : null}
-        <div className={styles.playerMeta}>{playTarget?.video || ''}</div>
+        <div className={`${styles.playerMeta} lb-mono`}>
+          {playTarget?.video || ''}
+        </div>
       </Modal>
 
+      {/* 发布到 B 站弹窗（高级覆盖项默认折叠，降低认知噪音） */}
       <ModalForm
         title={`${
-          publishResetDefault ? '重置后发布到 B 站' : '发布到 B 站'
+          publishResetDefault ? '重置时间戳并发布到 B 站' : '发布到 B 站'
         }（${publishTarget.length} 个文件）`}
         width={560}
         key={`bili-publish-${publishDefaultRoomId || 'none'}-${publishResetDefault}-${publishUpowerDefault}`}
@@ -993,23 +1026,13 @@ const RecordFileList: React.FC = () => {
           style={{ marginBottom: 16 }}
           message={
             publishResetDefault
-              ? '投稿任务会先用 ffmpeg 重置时间戳（视频 copy、音频重编码），再上传。大文件可能需要较长时间，进度可在「投稿任务」查看。'
-              : '投稿为异步任务，提交后立即返回任务 ID；上传完成后稍后刷新列表即可在「发布状态」查看结果。'
+              ? '将先使用 ffmpeg 重置音频时间戳（视频直拷）再上传，适用于补投因时间戳跳变被退回的录像。'
+              : '投稿为后台异步任务，提交后可在「任务中心 → 投稿与上传」追踪上传与过审状态。'
           }
-        />
-        <ProFormSwitch
-          name="reset_timestamps"
-          label="重置时间戳后再投稿"
-          extra="直播录像音频 ts 跳变常导致 B 站审核失败。开启后会先重封装再上传，适合补投被拒稿件。"
-        />
-        <ProFormSwitch
-          name="bili_upower_enabled"
-          label="充电投稿"
-          extra="开启后本次发成充电专属视频，档位用投稿账号里选的；账号未选档位则仍发普通稿。默认跟随关联直播间的充电开关。"
         />
         <ProFormSelect
           name="bili_upload_template_ids"
-          label="投稿模板"
+          label="B 站投稿模板"
           rules={[{ required: true, message: '请至少选择一个投稿模板' }]}
           request={async () => {
             const list = await listBiliUploadTemplate();
@@ -1018,7 +1041,7 @@ const RecordFileList: React.FC = () => {
               value: t.id,
             }));
           }}
-          placeholder="选择投稿模板（可多选，每个模板绑定一个 B 站账号）"
+          placeholder="可多选，每个模板绑定一个 B 站账号"
           fieldProps={{ mode: 'multiple' }}
         />
         <ProFormSelect
@@ -1032,35 +1055,57 @@ const RecordFileList: React.FC = () => {
               value: r.id,
             }));
           }}
-          placeholder="可选，用于回填分区 / 标签等上下文"
+          placeholder="可选，用于回填封面、分区与标题变量"
         />
-        <div className={styles.overrideTitle}>
-          覆盖信息（可选，留空则用模板/房间默认值）
-        </div>
-        <ProFormText
-          name={['room_data', 'room_name']}
-          label="房间名"
-          placeholder="覆盖稿件关联的房间名"
-        />
-        <ProFormText
-          name={['room_data', 'room_title']}
-          label="房间标题"
-          placeholder="覆盖房间标题"
-        />
-        <ProFormText
-          name={['room_data', 'room_owner']}
-          label="主播"
-          placeholder="覆盖主播名"
-        />
-        <ProFormSelect
-          name={['room_data', 'room_platform']}
-          label="平台"
-          valueEnum={PLATFORM_VALUE_ENUM}
-          placeholder="覆盖平台"
-          allowClear
+        <Space size={24} wrap style={{ marginBottom: 8 }}>
+          <ProFormSwitch
+            name="reset_timestamps"
+            label="重置时间戳后再投稿"
+          />
+          <ProFormSwitch
+            name="bili_upower_enabled"
+            label="发为充电专属视频"
+          />
+        </Space>
+        <Collapse
+          ghost
+          className={styles.overrideCollapse}
+          items={[
+            {
+              key: 'override',
+              label: '高级选项：临时覆盖房间上下文变量（可选）',
+              children: (
+                <>
+                  <ProFormText
+                    name={['room_data', 'room_name']}
+                    label="房间名"
+                    placeholder="留空则使用模板/房间默认值"
+                  />
+                  <ProFormText
+                    name={['room_data', 'room_title']}
+                    label="房间标题"
+                    placeholder="覆盖标题变量 {title}"
+                  />
+                  <ProFormText
+                    name={['room_data', 'room_owner']}
+                    label="主播昵称"
+                    placeholder="覆盖主播变量 {streamer}"
+                  />
+                  <ProFormSelect
+                    name={['room_data', 'room_platform']}
+                    label="来源平台"
+                    options={PLATFORM_OPTIONS}
+                    placeholder="覆盖来源平台"
+                    allowClear
+                  />
+                </>
+              ),
+            },
+          ]}
         />
       </ModalForm>
 
+      {/* 发布到抖音弹窗 */}
       <ModalForm
         title={`发布到抖音（${publishTarget.length} 个文件）`}
         width={560}
@@ -1074,11 +1119,11 @@ const RecordFileList: React.FC = () => {
           type="warning"
           showIcon
           style={{ marginBottom: 16 }}
-          message="抖音限 ≤4G / ≤15 分钟（超限会被拦截）；切片按模板配置自动裁竖屏。查重严格，勿将同一切片投多个抖音号。"
+          message="抖音单视频限 ≤4GB 且 ≤15 分钟；切片按模板自动裁 9:16 竖屏。查重严格，请勿同切片多号重复发布。"
         />
         <ProFormSelect
           name="douyin_upload_template_ids"
-          label="投稿模板"
+          label="抖音投稿模板"
           rules={[{ required: true, message: '请至少选择一个抖音投稿模板' }]}
           request={async () => {
             const list = await listDouyinUploadTemplate();
@@ -1087,7 +1132,7 @@ const RecordFileList: React.FC = () => {
               value: t.id,
             }));
           }}
-          placeholder="选择抖音投稿模板（可多选，每个模板绑定一个抖音账号）"
+          placeholder="选择抖音投稿模板"
           fieldProps={{ mode: 'multiple' }}
         />
         <ProFormSelect
@@ -1101,32 +1146,44 @@ const RecordFileList: React.FC = () => {
               value: r.id,
             }));
           }}
-          placeholder="可选，用于回填标题上下文"
+          placeholder="可选，用于回填标题变量"
         />
-        <div className={styles.overrideTitle}>
-          覆盖信息（可选，留空则用模板/房间默认值）
-        </div>
-        <ProFormText
-          name={['room_data', 'room_name']}
-          label="房间名"
-          placeholder="覆盖稿件关联的房间名"
-        />
-        <ProFormText
-          name={['room_data', 'room_title']}
-          label="房间标题"
-          placeholder="覆盖房间标题"
-        />
-        <ProFormText
-          name={['room_data', 'room_owner']}
-          label="主播"
-          placeholder="覆盖主播名"
+        <Collapse
+          ghost
+          className={styles.overrideCollapse}
+          items={[
+            {
+              key: 'override',
+              label: '高级选项：临时覆盖标题上下文（可选）',
+              children: (
+                <>
+                  <ProFormText
+                    name={['room_data', 'room_name']}
+                    label="房间名"
+                    placeholder="覆盖房间名"
+                  />
+                  <ProFormText
+                    name={['room_data', 'room_title']}
+                    label="房间标题"
+                    placeholder="覆盖房间标题"
+                  />
+                  <ProFormText
+                    name={['room_data', 'room_owner']}
+                    label="主播昵称"
+                    placeholder="覆盖主播名"
+                  />
+                </>
+              ),
+            },
+          ]}
         />
       </ModalForm>
 
+      {/* 存到网盘弹窗 */}
       <ModalForm
         key={`storage-${storagePlatformDefault || 'none'}-${publishDefaultRoomId || 'none'}`}
         title={`存到网盘（${publishTarget.length} 个文件）`}
-        width={520}
+        width={500}
         open={publishStorageOpen}
         onOpenChange={setPublishStorageOpen}
         modalProps={{ destroyOnClose: true }}
@@ -1140,12 +1197,12 @@ const RecordFileList: React.FC = () => {
           type="info"
           showIcon
           style={{ marginBottom: 16 }}
-          message="上传为异步任务，提交后可在「投稿任务」查看进度。默认回填直播间已绑定的网盘，也可临时改选。"
+          message="上传为后台异步任务，提交后可在「任务中心 → 投稿与上传」查看进度。默认回填直播间已绑定的网盘。"
         />
         <ProFormSelect
           name="upload_storage_platform"
-          label="网盘"
-          rules={[{ required: true, message: '请选择网盘' }]}
+          label="目标网盘"
+          rules={[{ required: true, message: '请选择目标网盘' }]}
           options={STORAGE_PLATFORM_OPTIONS}
           placeholder="选择夸克 / 阿里云盘 / 百度网盘"
         />
@@ -1160,10 +1217,10 @@ const RecordFileList: React.FC = () => {
               value: r.id,
             }));
           }}
-          placeholder="可选，用于回填房间目录上下文"
+          placeholder="可选，用于归档到对应主播子目录"
         />
       </ModalForm>
-    </>
+    </div>
   );
 };
 

@@ -1,39 +1,45 @@
+import PageHeader from '@/components/PageHeader';
 import services from '@/services/luboman';
-import { ReloadOutlined, ScissorOutlined } from '@ant-design/icons';
-import { ActionType, ProColumns, ProTable } from '@ant-design/pro-components';
+import {
+  extractFileName,
+  formatDateTime,
+  formatTimecode,
+} from '@/utils/format';
+import {
+  FolderOpenOutlined,
+  ReloadOutlined,
+  ScissorOutlined,
+  SearchOutlined,
+} from '@ant-design/icons';
+import { history, useSearchParams } from '@umijs/max';
 import {
   Button,
   Descriptions,
   Drawer,
   Empty,
+  Input,
   Popconfirm,
   Progress,
+  Select,
   Space,
-  Statistic,
   Table,
   Tag,
   Tooltip,
   Typography,
   message,
 } from 'antd';
-import React, {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import styles from './index.less';
 
 const { listClipTask, getClipTask, getClipTaskStats, retryClipTask } =
   services.ClipTask;
 
-const STATUS_VALUE_ENUM = {
-  PENDING: { text: '排队中' },
-  RUNNING: { text: '探测中' },
-  SUCCESS: { text: '成功' },
-  FAILED: { text: '失败' },
-};
+const STATUS_OPTIONS = [
+  { label: '排队中', value: 'PENDING' },
+  { label: '探测中', value: 'RUNNING' },
+  { label: '成功', value: 'SUCCESS' },
+  { label: '失败', value: 'FAILED' },
+];
 
 const STATUS_META: Record<string, { text: string; color: string }> = {
   PENDING: { text: '排队中', color: 'default' },
@@ -41,12 +47,6 @@ const STATUS_META: Record<string, { text: string; color: string }> = {
   SUCCESS: { text: '成功', color: 'success' },
   FAILED: { text: '失败', color: 'error' },
 };
-
-function formatDate(value?: string | null): string {
-  if (!value) return '-';
-  const time = new Date(value).getTime();
-  return Number.isNaN(time) ? value : new Date(time).toLocaleString();
-}
 
 function formatJson(value: any): string {
   if (value == null) return '';
@@ -65,53 +65,87 @@ function renderStatus(row: API.ClipTaskInfo) {
   return <Tag color={meta.color}>{meta.text}</Tag>;
 }
 
-function fileName(path?: string): string {
-  if (!path) return '-';
-  const parts = path.split('/');
-  return parts[parts.length - 1] || path;
-}
-
-function formatSeconds(value?: number): string {
-  if (value == null || Number.isNaN(value)) return '-';
-  const seconds = Math.max(0, Math.floor(value));
-  const min = Math.floor(seconds / 60);
-  const sec = seconds % 60;
-  return `${min.toString().padStart(2, '0')}:${sec.toString().padStart(2, '0')}`;
-}
-
 const ClipTaskList: React.FC = () => {
-  const actionRef = useRef<ActionType>();
+  const [searchParams, setSearchParams] = useSearchParams();
+
   const [stats, setStats] = useState<API.ClipTaskStats>();
+  const [dataSource, setDataSource] = useState<API.ClipTaskInfo[]>([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(false);
+
+  const [statusFilter, setStatusFilter] = useState<string | undefined>(
+    () => searchParams.get('status') || undefined,
+  );
+  const [keyword, setKeyword] = useState('');
+  const [appliedKeyword, setAppliedKeyword] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
+
   const [detailOpen, setDetailOpen] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detail, setDetail] = useState<API.ClipTaskInfo>();
 
   const fetchStats = useCallback(async () => {
     try {
-      setStats(await getClipTaskStats());
+      setStats(await getClipTaskStats({ skipErrorHandler: true }));
     } catch {
       setStats(undefined);
     }
   }, []);
 
+  const fetchList = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await listClipTask({
+        page,
+        page_size: pageSize,
+        status: statusFilter,
+        keyword: appliedKeyword || undefined,
+      });
+      setDataSource(res?.list || []);
+      setTotal(res?.total || 0);
+    } catch {
+      setDataSource([]);
+      setTotal(0);
+    } finally {
+      setLoading(false);
+    }
+  }, [page, pageSize, statusFilter, appliedKeyword]);
+
   useEffect(() => {
     fetchStats();
   }, [fetchStats]);
 
-  // 有排队/进行中的任务时轮询刷新列表与统计
+  useEffect(() => {
+    fetchList();
+  }, [fetchList]);
+
   const hasActive = (stats?.active || 0) > 0;
   useEffect(() => {
-    if (!hasActive) return;
-    const timer = setInterval(() => {
+    if (!hasActive) return undefined;
+    const timer = window.setInterval(() => {
       fetchStats();
-      actionRef.current?.reload();
+      fetchList();
     }, 4000);
-    return () => clearInterval(timer);
-  }, [hasActive, fetchStats]);
+    return () => window.clearInterval(timer);
+  }, [hasActive, fetchStats, fetchList]);
+
+  const applyStatusFilter = (nextStatus?: string) => {
+    const resolved = statusFilter === nextStatus ? undefined : nextStatus;
+    setStatusFilter(resolved);
+    setPage(1);
+    const next = new URLSearchParams(searchParams);
+    if (resolved) {
+      next.set('status', resolved);
+    } else {
+      next.delete('status');
+    }
+    setSearchParams(next, { replace: true });
+  };
 
   const reload = () => {
     fetchStats();
-    actionRef.current?.reload();
+    fetchList();
   };
 
   const retryTask = async (row: API.ClipTaskInfo) => {
@@ -120,7 +154,7 @@ const ClipTaskList: React.FC = () => {
       message.success('已重新排队执行');
       reload();
     } catch {
-      // 失败提示由统一 errorHandler 弹出
+      // 统一错误层已弹 toast
     }
   };
 
@@ -135,147 +169,39 @@ const ClipTaskList: React.FC = () => {
     }
   };
 
-  const statItems = useMemo(
+  const statCards = useMemo(
     () => [
-      { label: '全部任务', value: stats?.total || 0 },
-      { label: '进行中', value: stats?.active || 0 },
-      { label: '成功', value: stats?.by_status?.SUCCESS || 0 },
-      { label: '失败', value: stats?.by_status?.FAILED || 0 },
+      {
+        key: 'ALL',
+        filter: undefined as string | undefined,
+        label: '全部任务',
+        value: stats?.total || 0,
+        tone: 'default',
+      },
+      {
+        key: 'RUNNING',
+        filter: 'RUNNING',
+        label: '探测中',
+        value: stats?.active || 0,
+        tone: 'info',
+      },
+      {
+        key: 'SUCCESS',
+        filter: 'SUCCESS',
+        label: '成功',
+        value: stats?.by_status?.SUCCESS || 0,
+        tone: 'success',
+      },
+      {
+        key: 'FAILED',
+        filter: 'FAILED',
+        label: '失败',
+        value: stats?.by_status?.FAILED || 0,
+        tone: 'error',
+      },
     ],
     [stats],
   );
-
-  const columns: ProColumns<API.ClipTaskInfo>[] = [
-    {
-      title: '状态',
-      dataIndex: 'status',
-      valueType: 'select',
-      valueEnum: STATUS_VALUE_ENUM,
-      width: 110,
-      render: (_, row) => renderStatus(row),
-    },
-    {
-      title: '关键词',
-      dataIndex: 'keyword',
-      valueType: 'text',
-      hideInTable: true,
-      fieldProps: { placeholder: '任务 ID / 房间名' },
-    },
-    {
-      title: '任务 ID',
-      dataIndex: 'task_id',
-      search: false,
-      ellipsis: true,
-      render: (_, row) => (
-        <Typography.Text copyable className={styles.taskId}>
-          {row.task_id}
-        </Typography.Text>
-      ),
-    },
-    {
-      title: '房间',
-      dataIndex: 'room_name',
-      search: false,
-      render: (_, row) =>
-        row.room_name || <span className={styles.muted}>-</span>,
-    },
-    {
-      title: '来源',
-      dataIndex: 'source',
-      width: 80,
-      search: false,
-      render: (_, row) =>
-        row.source === 'AUTO' ? (
-          <Tag color="geekblue">自动</Tag>
-        ) : (
-          <Tag>手动</Tag>
-        ),
-    },
-    {
-      title: '进度',
-      dataIndex: 'progress',
-      width: 150,
-      search: false,
-      render: (_, row) => (
-        <Progress
-          percent={row.progress || 0}
-          size="small"
-          status={
-            row.status === 'FAILED'
-              ? 'exception'
-              : row.status === 'SUCCESS'
-              ? 'success'
-              : 'active'
-          }
-        />
-      ),
-    },
-    {
-      title: '来源文件数',
-      dataIndex: 'record_file_count',
-      width: 100,
-      search: false,
-      align: 'right',
-      render: (_, row) => row.record_file_count || 0,
-    },
-    {
-      title: '切片数',
-      dataIndex: 'clip_count',
-      width: 86,
-      search: false,
-      align: 'right',
-      render: (_, row) => row.clip_count || 0,
-    },
-    {
-      title: '创建时间',
-      dataIndex: 'created_at',
-      width: 170,
-      search: false,
-      render: (_, row) => formatDate(row.created_at),
-    },
-    {
-      title: '结束时间',
-      dataIndex: 'finished_at',
-      width: 170,
-      search: false,
-      render: (_, row) => formatDate(row.finished_at),
-    },
-    {
-      title: '错误',
-      dataIndex: 'error_message',
-      width: 180,
-      search: false,
-      ellipsis: true,
-      render: (_, row) =>
-        row.error_message ? (
-          <Tooltip title={row.error_message}>
-            <span className={styles.errorText}>{row.error_message}</span>
-          </Tooltip>
-        ) : (
-          <span className={styles.muted}>-</span>
-        ),
-    },
-    {
-      title: '操作',
-      valueType: 'option',
-      width: 120,
-      render: (_, row) => (
-        <Space size={8}>
-          <a onClick={() => openDetail(row)}>详情</a>
-          {row.status === 'FAILED' && (
-            <Popconfirm
-              title="重新排队执行该任务？"
-              okText="重试"
-              cancelText="取消"
-              onConfirm={() => retryTask(row)}
-            >
-              <a>重试</a>
-            </Popconfirm>
-          )}
-        </Space>
-      ),
-    },
-  ];
 
   const intervalColumns = [
     {
@@ -284,27 +210,27 @@ const ClipTaskList: React.FC = () => {
       render: (value: string, row: API.ClipTaskFileIntervals) => (
         <Tooltip title={value}>
           <span className={styles.filePath}>
-            {value ? fileName(value) : `录像 #${row.record_file_id}`}
+            {value ? extractFileName(value) : `录像 #${row.record_file_id}`}
           </span>
         </Tooltip>
       ),
     },
     {
-      title: '探测区间',
+      title: '检出舞蹈区间',
       dataIndex: 'intervals',
-      width: 320,
+      width: 280,
       render: (_: any, row: API.ClipTaskFileIntervals) => {
         if (row.error) {
           return <span className={styles.errorText}>{row.error}</span>;
         }
         if (!row.intervals?.length) {
-          return <span className={styles.muted}>未检出三分屏片段</span>;
+          return <span className="lb-muted">未检出三分屏片段</span>;
         }
         return (
           <Space size={4} wrap>
             {row.intervals.map(([start, end], index) => (
-              <Tag key={index}>
-                {formatSeconds(start)} - {formatSeconds(end)}
+              <Tag key={index} color="purple" className="lb-mono">
+                {formatTimecode(start)} - {formatTimecode(end)}
               </Tag>
             ))}
           </Space>
@@ -314,68 +240,293 @@ const ClipTaskList: React.FC = () => {
   ];
 
   return (
-    <div className={styles.pageShell}>
+    <div className="lb-page">
+      <PageHeader
+        title="舞蹈切片任务"
+        subtitle="自动与手动三分屏舞蹈画面识别、切片产出与失败重试队列"
+        badge={
+          hasActive ? (
+            <Tag color="processing">自动轮询中 · {stats?.active} 进行中</Tag>
+          ) : undefined
+        }
+        extra={
+          <Button icon={<ReloadOutlined />} loading={loading} onClick={reload}>
+            刷新
+          </Button>
+        }
+      />
+
       <div className={styles.statsBar}>
-        {statItems.map((item) => (
-          <div className={styles.statItem} key={item.label}>
-            <Statistic title={item.label} value={item.value} />
-          </div>
-        ))}
+        {statCards.map((item) => {
+          const isSelected =
+            item.filter === undefined
+              ? !statusFilter
+              : statusFilter === item.filter;
+          return (
+            <button
+              key={item.key}
+              type="button"
+              className={`${styles.statCard} ${
+                isSelected ? styles.statCardActive : ''
+              } ${styles[`tone_${item.tone}`] || ''}`}
+              onClick={() =>
+                item.filter === undefined
+                  ? applyStatusFilter(undefined)
+                  : applyStatusFilter(item.filter)
+              }
+            >
+              <span className={styles.statLabel}>{item.label}</span>
+              <span className={`${styles.statValue} lb-num`}>{item.value}</span>
+            </button>
+          );
+        })}
       </div>
 
-      <ProTable<API.ClipTaskInfo>
-        headerTitle="切片任务"
-        actionRef={actionRef}
-        rowKey="task_id"
-        search={{ labelWidth: 72, defaultCollapsed: false }}
-        pagination={{
-          pageSize: 50,
-          showSizeChanger: true,
-          pageSizeOptions: ['20', '50', '100', '200'],
-        }}
-        size="middle"
-        options={false}
-        toolBarRender={() => [
-          <Button key="reload" icon={<ReloadOutlined />} onClick={reload}>
-            刷新
-          </Button>,
-        ]}
-        request={async (params) => {
-          try {
-            const { current = 1, pageSize = 50, status, keyword } =
-              params as any;
-            const res = await listClipTask({
-              page: current,
-              page_size: pageSize,
-              status,
-              keyword,
-            });
-            return {
-              data: res?.list || [],
-              total: res?.total || 0,
-              success: true,
-            };
-          } catch {
-            return { data: [], total: 0, success: false };
-          }
-        }}
-        columns={columns}
-      />
+      <div className={styles.filterBar}>
+        <Input
+          allowClear
+          prefix={<SearchOutlined className="lb-muted" />}
+          placeholder="搜索任务 ID / 直播间名称"
+          value={keyword}
+          onChange={(e) => {
+            setKeyword(e.target.value);
+            if (!e.target.value) {
+              setAppliedKeyword('');
+              setPage(1);
+            }
+          }}
+          onPressEnter={() => {
+            setAppliedKeyword(keyword.trim());
+            setPage(1);
+          }}
+          className={styles.searchInput}
+        />
+        <Select
+          allowClear
+          placeholder="任务状态"
+          value={statusFilter}
+          onChange={(v) => {
+            setStatusFilter(v);
+            setPage(1);
+          }}
+          options={STATUS_OPTIONS}
+          className={styles.filterSelect}
+        />
+        <Button
+          type="primary"
+          ghost
+          onClick={() => {
+            setAppliedKeyword(keyword.trim());
+            setPage(1);
+          }}
+        >
+          查询
+        </Button>
+        {statusFilter || appliedKeyword ? (
+          <Button
+            type="link"
+            size="small"
+            onClick={() => {
+              setStatusFilter(undefined);
+              setKeyword('');
+              setAppliedKeyword('');
+              setPage(1);
+              setSearchParams({}, { replace: true });
+            }}
+          >
+            重置
+          </Button>
+        ) : null}
+      </div>
+
+      <div className="lb-panel">
+        <Table<API.ClipTaskInfo>
+          rowKey="task_id"
+          loading={loading}
+          dataSource={dataSource}
+          size="middle"
+          scroll={{ x: 960 }}
+          pagination={{
+            current: page,
+            pageSize,
+            total,
+            showSizeChanger: true,
+            pageSizeOptions: ['20', '50', '100', '200'],
+            showTotal: (t) => `共 ${t} 条任务`,
+            onChange: (p, ps) => {
+              setPage(p);
+              setPageSize(ps);
+            },
+          }}
+          columns={[
+            {
+              title: '状态',
+              dataIndex: 'status',
+              width: 92,
+              render: (_, row) => renderStatus(row),
+            },
+            {
+              title: '直播间 / 任务 ID',
+              width: 220,
+              render: (_, row) => (
+                <div className={styles.cellStack}>
+                  <span className={styles.cellPrimary}>
+                    {row.room_name || <span className="lb-muted">手动探测</span>}
+                  </span>
+                  <Typography.Text
+                    copyable={{ text: row.task_id }}
+                    className={`${styles.cellSub} lb-mono`}
+                  >
+                    {row.task_id}
+                  </Typography.Text>
+                </div>
+              ),
+            },
+            {
+              title: '触发',
+              dataIndex: 'source',
+              width: 76,
+              render: (_, row) =>
+                row.source === 'AUTO' ? (
+                  <Tag color="purple">自动</Tag>
+                ) : (
+                  <Tag>手动</Tag>
+                ),
+            },
+            {
+              title: '探测进度',
+              dataIndex: 'progress',
+              width: 148,
+              render: (_, row) => (
+                <Progress
+                  percent={row.progress || 0}
+                  size="small"
+                  status={
+                    row.status === 'FAILED'
+                      ? 'exception'
+                      : row.status === 'SUCCESS'
+                        ? 'success'
+                        : 'active'
+                  }
+                />
+              ),
+            },
+            {
+              title: '来源 / 产出',
+              width: 108,
+              render: (_, row) => (
+                <span className="lb-num">
+                  {row.record_file_count || 0} 源 →{' '}
+                  <strong>{row.clip_count || 0}</strong> 片
+                </span>
+              ),
+            },
+            {
+              title: '创建时间',
+              dataIndex: 'created_at',
+              width: 132,
+              render: (_, row) => (
+                <Tooltip title={row.created_at || '-'}>
+                  <span className="lb-mono lb-muted">
+                    {formatDateTime(row.created_at, true)}
+                  </span>
+                </Tooltip>
+              ),
+            },
+            {
+              title: '错误信息',
+              dataIndex: 'error_message',
+              width: 200,
+              ellipsis: true,
+              render: (_, row) =>
+                row.error_message ? (
+                  <Tooltip title={row.error_message}>
+                    <span className={styles.errorText}>
+                      {row.error_message}
+                    </span>
+                  </Tooltip>
+                ) : (
+                  <span className="lb-muted">-</span>
+                ),
+            },
+            {
+              title: '操作',
+              key: 'option',
+              width: 144,
+              fixed: 'right',
+              render: (_, row) => (
+                <Space size={10}>
+                  <a onClick={() => openDetail(row)}>详情</a>
+                  {row.status === 'SUCCESS' &&
+                  (row.clip_count || 0) > 0 &&
+                  row.live_room_id != null ? (
+                    <a
+                      onClick={() =>
+                        history.push(`/recordFile?roomId=${row.live_room_id}`)
+                      }
+                    >
+                      切片
+                    </a>
+                  ) : null}
+                  {row.status === 'FAILED' ? (
+                    <Popconfirm
+                      title="重新排队执行该切片任务？"
+                      okText="重试"
+                      cancelText="取消"
+                      onConfirm={() => retryTask(row)}
+                    >
+                      <a>重试</a>
+                    </Popconfirm>
+                  ) : null}
+                </Space>
+              ),
+            },
+          ]}
+        />
+      </div>
 
       <Drawer
         title="切片任务详情"
-        width={760}
+        width={700}
         open={detailOpen}
         destroyOnClose
         onClose={() => setDetailOpen(false)}
+        extra={
+          detail?.live_room_id != null ? (
+            <Button
+              size="small"
+              icon={<FolderOpenOutlined />}
+              onClick={() => {
+                setDetailOpen(false);
+                history.push(`/recordFile?roomId=${detail.live_room_id}`);
+              }}
+            >
+              查看该房间录像
+            </Button>
+          ) : null
+        }
       >
         {detail ? (
           <Space direction="vertical" size={16} className={styles.detailBody}>
+            {detail.error_message ? (
+              <div className={styles.errorBlock}>{detail.error_message}</div>
+            ) : null}
+
             <Descriptions
-              column={2}
+              column={{ xs: 1, sm: 2 }}
               size="small"
               bordered
               items={[
+                {
+                  key: 'task_id',
+                  label: '任务 ID',
+                  span: 2,
+                  children: (
+                    <Typography.Text copyable className="lb-mono">
+                      {detail.task_id}
+                    </Typography.Text>
+                  ),
+                },
                 {
                   key: 'status',
                   label: '状态',
@@ -383,35 +534,43 @@ const ClipTaskList: React.FC = () => {
                 },
                 {
                   key: 'room',
-                  label: '房间',
+                  label: '直播间',
                   children: detail.room_name || '-',
                 },
                 {
                   key: 'record_file_count',
                   label: '来源文件数',
-                  children: detail.record_file_count || 0,
+                  children: (
+                    <span className="lb-num">{detail.record_file_count || 0}</span>
+                  ),
                 },
                 {
                   key: 'clip_count',
-                  label: '切片数',
-                  children: detail.clip_count || 0,
+                  label: '产出切片数',
+                  children: (
+                    <span className="lb-num">{detail.clip_count || 0}</span>
+                  ),
                 },
                 {
                   key: 'created_at',
                   label: '创建时间',
-                  children: formatDate(detail.created_at),
+                  children: (
+                    <span className="lb-mono">
+                      {formatDateTime(detail.created_at)}
+                    </span>
+                  ),
                 },
                 {
                   key: 'finished_at',
                   label: '结束时间',
-                  children: formatDate(detail.finished_at),
+                  children: (
+                    <span className="lb-mono">
+                      {formatDateTime(detail.finished_at)}
+                    </span>
+                  ),
                 },
               ]}
             />
-
-            {detail.error_message ? (
-              <div className={styles.errorBlock}>{detail.error_message}</div>
-            ) : null}
 
             <div>
               <div className={styles.sectionTitle}>
@@ -434,7 +593,7 @@ const ClipTaskList: React.FC = () => {
             {detail.params ? (
               <div>
                 <div className={styles.sectionTitle}>探测参数</div>
-                <pre className={styles.jsonBlock}>
+                <pre className={`${styles.jsonBlock} lb-mono`}>
                   {formatJson(detail.params)}
                 </pre>
               </div>

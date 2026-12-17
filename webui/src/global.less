@@ -1,32 +1,67 @@
 // =====================================================================
-// 录播Man 全局样式
-// 组件级深色/配色由 antd 设计令牌驱动（见 src/theme/tokens.ts → .umirc.ts antd.theme）。
-// 这里只保留：令牌镜像变量（供页面 LESS 引用）、基础 reset、滚动条、pro-layout 兜底、打印。
-// 不再手写 .ant-xxx 内部覆盖（旧实现 580 行已移除，改由令牌统一接管）。
+// 录播Man 全局视觉系统 —— Broadcast Studio Dark
+// 令牌单一源见 src/theme/tokens.ts，此处镜像为 CSS 变量供页面 LESS 引用。
 // =====================================================================
 
-// 令牌镜像：必须与 src/theme/tokens.ts 的 palette 保持一致（LESS 无法 import TS）。
 :root {
-  --lb-color-primary: #1668dc;
-  --lb-color-primary-hover: #2f86e6;
-  --lb-bg-base: #0f0f0f;
-  --lb-bg-container: #1a1a1a;
-  --lb-bg-elevated: #222222;
-  --lb-bg-spotlight: #2a2a2a;
-  --lb-bg-sider: #161616;
-  --lb-border: #2a2a2a;
-  --lb-border-secondary: #1f1f1f;
-  --lb-text: rgba(255, 255, 255, 0.85);
-  --lb-text-secondary: rgba(255, 255, 255, 0.65);
-  --lb-text-tertiary: rgba(255, 255, 255, 0.45);
-  --lb-success: #52c41a;
-  --lb-warning: #faad14;
-  --lb-error: #ff4d4f;
+  // 品牌与交互色
+  --lb-color-primary: #3b82f6;
+  --lb-color-primary-hover: #60a5fa;
+  --lb-color-primary-active: #2563eb;
+  --lb-color-primary-soft: rgba(59, 130, 246, 0.14);
+
+  // 表面层级 L0–L3
+  --lb-bg-base: #0b0d11;
+  --lb-bg-sider: #0e1117;
+  --lb-bg-container: #12151c;
+  --lb-bg-elevated: #181c25;
+  --lb-bg-spotlight: #212734;
+
+  // 描边
+  --lb-border: #252c3b;
+  --lb-border-secondary: #1b202c;
+
+  // 文本层级（均满足 WCAG AA）
+  --lb-text: #f1f5f9;
+  --lb-text-secondary: #94a3b8;
+  --lb-text-tertiary: #7e8da3;
+
+  // 信号语义色
+  --lb-live: #ef4444;
+  --lb-live-soft: rgba(239, 68, 68, 0.14);
+  --lb-recording: #06b6d4;
+  --lb-recording-soft: rgba(6, 182, 212, 0.14);
+  --lb-clip: #8b5cf6;
+  --lb-clip-soft: rgba(139, 92, 246, 0.15);
+  --lb-success: #10b981;
+  --lb-success-soft: rgba(16, 185, 129, 0.14);
+  --lb-warning: #f59e0b;
+  --lb-warning-soft: rgba(245, 158, 11, 0.14);
+  --lb-error: #ef4444;
+  --lb-error-soft: rgba(239, 68, 68, 0.14);
+
+  // 空间与圆角
+  --lb-radius-sm: 6px;
   --lb-radius: 8px;
   --lb-radius-lg: 12px;
-  --lb-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
-  --lb-shadow-hover: 0 6px 20px rgba(0, 0, 0, 0.45);
-  --lb-duration: 0.25s;
+  --lb-space-1: 4px;
+  --lb-space-2: 8px;
+  --lb-space-3: 12px;
+  --lb-space-4: 16px;
+  --lb-space-5: 20px;
+  --lb-space-6: 24px;
+
+  // 阴影与动效
+  --lb-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 4px 14px rgba(0, 0, 0, 0.22);
+  --lb-shadow-hover: 0 4px 18px rgba(0, 0, 0, 0.42);
+  --lb-duration: 180ms;
+  --lb-ease: cubic-bezier(0.2, 0, 0, 1);
+
+  // 字体栈
+  --lb-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --lb-font-mono: 'JetBrains Mono', 'SFMono-Regular', ui-monospace, Menlo,
+    Consolas, monospace;
 }
 
 * {
@@ -37,58 +72,150 @@ html,
 body {
   margin: 0;
   padding: 0;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
-    'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', Helvetica, Arial,
-    sans-serif;
+  font-family: var(--lb-font-sans);
   font-size: 14px;
   line-height: 1.5;
   color: var(--lb-text);
   background-color: var(--lb-bg-base);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  overflow-x: hidden;
 }
 
-// 滚动条（antd 无对应令牌，故保留并引用令牌变量）
+// 键盘焦点可见性（Accessibility）
+:focus-visible {
+  outline: 2px solid var(--lb-color-primary);
+  outline-offset: 2px;
+}
+
+// 尊重系统减弱动效设置
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+// 等宽数字与技术遥测字体
+.lb-mono {
+  font-family: var(--lb-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.lb-num {
+  font-variant-numeric: tabular-nums;
+}
+
+// 通用页面容器：一致的内边距与最大信息秩序
+.lb-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lb-space-4);
+  width: 100%;
+  min-width: 0;
+}
+
+.lb-panel {
+  background: var(--lb-bg-container);
+  border: 1px solid var(--lb-border-secondary);
+  border-radius: var(--lb-radius-lg);
+}
+
+.lb-muted {
+  color: var(--lb-text-tertiary);
+}
+
+.lb-danger-link {
+  color: var(--lb-error) !important;
+
+  &:hover {
+    color: #f87171 !important;
+  }
+}
+
+// 滚动条
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: var(--lb-bg-base);
-  border-radius: 3px;
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
   background: var(--lb-border);
-  border-radius: 3px;
+  border-radius: 999px;
 
   &:hover {
     background: var(--lb-text-tertiary);
   }
 }
 
-// Pro Layout 兜底：部分版本 ProLayout 不完全跟随 Layout 令牌，显式钉死深色背景。
+// =====================================================================
+// ProLayout 壳层精修（确保跨版本一致深色与响应式零溢出）
+// =====================================================================
+.ant-pro-layout {
+  background: var(--lb-bg-base) !important;
+}
+
 .ant-pro-sider,
 .ant-pro-sider .ant-layout-sider {
   background: var(--lb-bg-sider) !important;
+  border-right: 1px solid var(--lb-border-secondary) !important;
+}
+
+.ant-pro-sider-logo {
+  padding: 16px 14px 12px !important;
+  border-bottom: 1px solid var(--lb-border-secondary);
+  margin-bottom: 6px;
+
+  h1 {
+    font-size: 16px !important;
+    font-weight: 700 !important;
+    letter-spacing: -0.01em;
+    color: var(--lb-text) !important;
+  }
 }
 
 .ant-pro-global-header {
-  background: var(--lb-bg-elevated) !important;
-  border-bottom: 1px solid var(--lb-border-secondary);
+  background: var(--lb-bg-sider) !important;
+  border-bottom: 1px solid var(--lb-border-secondary) !important;
 }
 
-// 品牌标题渐变（可选点缀，仅用于一处标题强调）
-.lb-text-gradient {
-  background: linear-gradient(
-    135deg,
-    var(--lb-color-primary) 0%,
-    var(--lb-color-primary-hover) 100%
-  );
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
+.ant-pro-layout-content {
+  padding: 20px 24px 32px !important;
+  background: var(--lb-bg-base) !important;
+  min-width: 0;
+}
+
+// 确保表格容器在所有屏幕下可控滚动，绝不撑破页面宽度
+.ant-table-wrapper {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.ant-pro-table .ant-pro-card {
+  background: var(--lb-bg-container);
+  border: 1px solid var(--lb-border-secondary);
+  border-radius: var(--lb-radius-lg);
+}
+
+.ant-table-thead > tr > th {
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  white-space: nowrap;
+}
+
+@media (max-width: 768px) {
+  .ant-pro-layout-content {
+    padding: 12px 12px 24px !important;
+  }
 }
 
 // 打印样式

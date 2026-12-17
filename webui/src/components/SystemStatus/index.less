@@ -1,10 +1,32 @@
-// 侧边菜单底部系统状态，颜色统一引用 global.less 的 --lb-* 令牌镜像变量。
 .container {
-  padding: 10px 16px;
-  border-top: 1px solid var(--lb-border-secondary);
+  margin: 8px 10px 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--lb-border-secondary);
+  border-radius: var(--lb-radius);
+  background: var(--lb-bg-container);
   font-size: 12px;
   color: var(--lb-text-secondary);
   user-select: none;
+  cursor: default;
+}
+
+.dockHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.dockTitle {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--lb-text-tertiary);
+}
+
+.diskFree {
+  font-size: 11px;
+  color: var(--lb-text-secondary);
 }
 
 .row {
@@ -15,14 +37,15 @@
 }
 
 .label {
-  flex: 0 0 28px;
+  flex: 0 0 26px;
+  font-size: 11px;
   color: var(--lb-text-tertiary);
 }
 
 .track {
   flex: 1;
   height: 4px;
-  border-radius: 2px;
+  border-radius: 999px;
   background: var(--lb-bg-spotlight);
   overflow: hidden;
 }
@@ -30,34 +53,64 @@
 .bar {
   display: block;
   height: 100%;
-  border-radius: 2px;
-  transition: width var(--lb-duration) ease;
+  border-radius: 999px;
+  transition: width var(--lb-duration) var(--lb-ease);
 }
 
 .value {
-  flex: 0 0 34px;
+  flex: 0 0 32px;
   text-align: right;
+  font-size: 11px;
   color: var(--lb-text-secondary);
+}
+
+.netRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--lb-border-secondary);
+  line-height: 18px;
 }
 
 .net {
   flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 11px;
   color: var(--lb-text-secondary);
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+}
+
+.tooltip {
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .collapsed {
+  position: relative;
   display: flex;
   justify-content: center;
   padding: 12px 0;
   border-top: 1px solid var(--lb-border-secondary);
-  color: var(--lb-text-tertiary);
+  color: var(--lb-text-secondary);
   font-size: 16px;
   cursor: pointer;
 
   &:hover {
     color: var(--lb-text);
   }
+}
+
+.statusDot {
+  position: absolute;
+  top: 10px;
+  right: 16px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
 }

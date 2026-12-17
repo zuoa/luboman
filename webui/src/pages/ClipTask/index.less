@@ -1,25 +1,99 @@
-.pageShell {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
+// 舞蹈切片任务页样式
 
 .statsBar {
   display: grid;
-  grid-template-columns: repeat(4, minmax(150px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
 }
 
-.statItem {
-  min-height: 86px;
-  padding: 14px 16px;
+.statCard {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  text-align: left;
   background: var(--lb-bg-container);
   border: 1px solid var(--lb-border-secondary);
-  border-radius: var(--lb-radius);
+  border-radius: var(--lb-radius-lg);
+  cursor: pointer;
+  transition: border-color var(--lb-duration) var(--lb-ease),
+    background-color var(--lb-duration) var(--lb-ease);
+
+  &:hover {
+    background: var(--lb-bg-elevated);
+    border-color: var(--lb-border);
+  }
 }
 
-.taskId {
-  max-width: 220px;
+.statCardActive {
+  background: var(--lb-color-primary-soft);
+  border-color: rgba(59, 130, 246, 0.55);
+}
+
+.statLabel {
+  font-size: 12px;
+  color: var(--lb-text-secondary);
+}
+
+.statValue {
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.15;
+  color: var(--lb-text);
+}
+
+.tone_info .statValue {
+  color: var(--lb-clip);
+}
+
+.tone_success .statValue {
+  color: var(--lb-success);
+}
+
+.tone_error .statValue {
+  color: var(--lb-error);
+}
+
+.filterBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  background: var(--lb-bg-container);
+  border: 1px solid var(--lb-border-secondary);
+  border-radius: var(--lb-radius-lg);
+}
+
+.searchInput {
+  flex: 1;
+  min-width: 220px;
+  max-width: 340px;
+}
+
+.filterSelect {
+  width: 136px;
+}
+
+.cellStack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cellPrimary {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--lb-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cellSub {
+  font-size: 11px !important;
+  color: var(--lb-text-tertiary) !important;
 }
 
 .detailBody {
@@ -28,7 +102,7 @@
 
 .filePath {
   display: inline-block;
-  max-width: 360px;
+  max-width: 320px;
   overflow: hidden;
   vertical-align: bottom;
   white-space: nowrap;
@@ -41,50 +115,52 @@
   align-items: center;
   margin-bottom: 8px;
   color: var(--lb-text-secondary);
+  font-size: 13px;
   font-weight: 600;
 }
 
 .jsonBlock {
-  max-height: 280px;
+  max-height: 260px;
   margin: 0;
   padding: 12px;
   overflow: auto;
   color: var(--lb-text-secondary);
   font-size: 12px;
-  line-height: 1.6;
+  line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-word;
   background: var(--lb-bg-base);
   border: 1px solid var(--lb-border-secondary);
-  border-radius: 6px;
+  border-radius: var(--lb-radius);
 }
 
 .errorBlock {
   padding: 10px 12px;
-  color: var(--lb-error);
+  color: #fca5a5;
   white-space: pre-wrap;
   word-break: break-word;
-  background: rgba(255, 77, 79, 0.08);
-  border: 1px solid rgba(255, 77, 79, 0.25);
-  border-radius: 6px;
+  background: var(--lb-error-soft);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  border-radius: var(--lb-radius);
+  font-size: 13px;
 }
 
 .errorText {
-  color: var(--lb-error);
+  color: #fca5a5;
+  font-size: 12px;
 }
 
-.muted {
-  color: var(--lb-text-tertiary);
-}
-
-@media (max-width: 960px) {
+@media (max-width: 800px) {
   .statsBar {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-}
 
-@media (max-width: 520px) {
-  .statsBar {
-    grid-template-columns: minmax(0, 1fr);
+  .searchInput {
+    min-width: 100%;
+    max-width: 100%;
+  }
+
+  .filterSelect {
+    flex: 1;
   }
 }

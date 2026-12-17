@@ -1,19 +1,26 @@
+import PageHeader from '@/components/PageHeader';
+import QrLoginPanel from '@/components/QrLoginPanel';
 import services from '@/services/luboman';
+import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import {
-  PlusOutlined,
-  QrcodeOutlined,
-  ReloadOutlined,
-  StopOutlined,
-} from '@ant-design/icons';
-import {
-  ActionType,
   ModalForm,
   ProFormRadio,
   ProFormText,
-  ProTable,
 } from '@ant-design/pro-components';
-import { Avatar, Badge, Button, Form, Popconfirm, Space, Tag, message } from 'antd';
-import React, { useEffect, useRef, useState } from 'react';
+import {
+  Avatar,
+  Badge,
+  Button,
+  Collapse,
+  Empty,
+  Form,
+  Popconfirm,
+  Space,
+  Table,
+  Tooltip,
+  message,
+} from 'antd';
+import React, { useCallback, useEffect, useState } from 'react';
 
 const {
   listDouyinAccount,
@@ -25,31 +32,30 @@ const {
   stopDouyinLogin,
 } = services.DouyinAccount;
 
-const loginStatusText: Record<string, string> = {
-  created: '已创建',
-  waiting: '等待扫码',
-  success: '已完成',
-  failed: '失败',
-  stopped: '已停止',
-  expired: '已超时',
-};
-
-const loginStatusColor: Record<string, string> = {
-  created: 'default',
-  waiting: 'processing',
-  success: 'success',
-  failed: 'error',
-  stopped: 'default',
-  expired: 'warning',
-};
-
 const DouyinAccountList: React.FC = () => {
-  const actionRef = useRef<ActionType>();
   const [form] = Form.useForm();
+  const [list, setList] = useState<API.DouyinAccountInfo[]>([]);
+  const [loading, setLoading] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [reloginAccount, setReloginAccount] = useState<API.DouyinAccountInfo>();
   const [loginSession, setLoginSession] = useState<API.DouyinLoginSession>();
   const [loginLoading, setLoginLoading] = useState(false);
+
+  const fetchList = useCallback(async () => {
+    setLoading(true);
+    try {
+      const data = await listDouyinAccount();
+      setList(Array.isArray(data) ? data : []);
+    } catch {
+      setList([]);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchList();
+  }, [fetchList]);
 
   useEffect(() => {
     if (!loginSession?.session_id || loginSession.status !== 'waiting') {
@@ -64,7 +70,7 @@ const DouyinAccountList: React.FC = () => {
         );
         setLoginSession(next);
       } catch {
-        // 轮询失败时保留当前二维码，统一错误提示会干扰扫码登录流程。
+        // 轮询失败时保留当前二维码
       }
     }, 1200);
 
@@ -73,7 +79,8 @@ const DouyinAccountList: React.FC = () => {
 
   const handleDelete = async (id: number) => {
     await delDouyinAccount(id);
-    actionRef.current?.reload();
+    message.success('抖音账号已停用');
+    fetchList();
   };
 
   const handleStartLogin = async () => {
@@ -82,7 +89,7 @@ const DouyinAccountList: React.FC = () => {
     try {
       const session = await startDouyinLogin({
         douyin_cookies_filepath: values.douyin_cookies_filepath,
-        account_name: reloginAccount?.account_name,
+        account_name: reloginAccount?.account_name || values.account_name,
       });
       form.setFieldValue('douyin_cookies_filepath', session.cookie_path);
       setLoginSession(session);
@@ -125,10 +132,12 @@ const DouyinAccountList: React.FC = () => {
     setCreateOpen(true);
   };
 
+  // 修复旧缺陷：重新登录时自动回填原账号名称，避免用户被迫重输必填项
   const openReloginModal = (record: API.DouyinAccountInfo) => {
     resetCreateState();
     setReloginAccount(record);
     form.setFieldsValue({
+      account_name: record.account_name || '',
       state_active: record.state_active ?? 1,
       douyin_cookies_filepath: undefined,
     });
@@ -136,101 +145,136 @@ const DouyinAccountList: React.FC = () => {
   };
 
   return (
-    <>
-      <ProTable<API.DouyinAccountInfo>
-        headerTitle="抖音投稿账号"
-        actionRef={actionRef}
-        rowKey="id"
-        search={false}
-        pagination={false}
-        size="middle"
-        options={false}
-        toolBarRender={() => [
-          <Button
-            key="reload"
-            icon={<ReloadOutlined />}
-            onClick={() => actionRef.current?.reload()}
-          >
-            刷新
-          </Button>,
-          <Button
-            key="create"
-            type="primary"
-            icon={<PlusOutlined />}
-            onClick={openCreateModal}
-          >
-            新建
-          </Button>,
-        ]}
-        request={async () => {
-          try {
-            const data = await listDouyinAccount();
-            return { data: data || [], success: true };
-          } catch {
-            return { data: [], success: false };
-          }
-        }}
-        columns={[
-          { title: 'ID', dataIndex: 'id', width: 60 },
-          {
-            title: '头像',
-            dataIndex: 'account_avatar',
-            width: 70,
-            render: (_, r) =>
-              r.account_avatar ? (
-                <Avatar src={r.account_avatar} size={32} />
-              ) : (
-                <Avatar size={32}>{(r.account_name || '?').slice(0, 1)}</Avatar>
-              ),
-          },
-          { title: '账号名', dataIndex: 'account_name', ellipsis: true },
-          {
-            title: 'Cookies 文件路径',
-            dataIndex: 'douyin_cookies_filepath',
-            ellipsis: true,
-          },
-          {
-            title: '状态',
-            dataIndex: 'state_active',
-            width: 90,
-            render: (_, r) => (
-              <Badge
-                status={r.state_active === 1 ? 'success' : 'default'}
-                text={r.state_active === 1 ? '启用' : '停用'}
-              />
-            ),
-          },
-          {
-            title: '操作',
-            dataIndex: 'option',
-            valueType: 'option',
-            width: 160,
-            render: (_, record) => (
-              <Space>
-                <a onClick={() => openReloginModal(record)}>重新登录</a>
-                <Popconfirm
-                  title="确认删除该账号？"
-                  description="将停用该账号（state_active 置 0）"
-                  onConfirm={() => record.id && handleDelete(record.id)}
-                >
-                  <a>删除</a>
-                </Popconfirm>
-              </Space>
-            ),
-          },
-        ]}
+    <div className="lb-page">
+      <PageHeader
+        title="抖音投稿账号"
+        subtitle="通过创作者服务平台扫码授权，用于舞蹈切片自动裁竖屏发布；若批量任务失败请在此重新扫码"
+        extra={
+          <>
+            <Button icon={<ReloadOutlined />} loading={loading} onClick={fetchList}>
+              刷新
+            </Button>
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
+              onClick={openCreateModal}
+            >
+              新建账号
+            </Button>
+          </>
+        }
       />
 
+      <div className="lb-panel">
+        <Table<API.DouyinAccountInfo>
+          rowKey="id"
+          loading={loading}
+          dataSource={list}
+          pagination={false}
+          size="middle"
+          scroll={{ x: 700 }}
+          locale={{
+            emptyText: (
+              <Empty description="暂未绑定抖音投稿账号">
+                <Button
+                  type="primary"
+                  icon={<PlusOutlined />}
+                  onClick={openCreateModal}
+                >
+                  扫码绑定抖音账号
+                </Button>
+              </Empty>
+            ),
+          }}
+          columns={[
+            {
+              title: '账号',
+              dataIndex: 'account_name',
+              width: 280,
+              render: (_, r) => (
+                <Space size={10}>
+                  <Avatar
+                    src={r.account_avatar || undefined}
+                    size={34}
+                    style={{ background: 'var(--lb-bg-spotlight)' }}
+                  >
+                    {(r.account_name || '?').slice(0, 1)}
+                  </Avatar>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontWeight: 600, color: 'var(--lb-text)' }}>
+                      {r.account_name || `账号 #${r.id}`}
+                    </div>
+                    <Tooltip title={r.douyin_cookies_filepath || ''}>
+                      <div
+                        className="lb-mono lb-muted"
+                        style={{
+                          fontSize: 11,
+                          maxWidth: 220,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {r.douyin_cookies_filepath || '-'}
+                      </div>
+                    </Tooltip>
+                  </div>
+                </Space>
+              ),
+            },
+            {
+              title: '状态',
+              dataIndex: 'state_active',
+              width: 100,
+              render: (_, r) => (
+                <Badge
+                  status={r.state_active === 1 ? 'success' : 'default'}
+                  text={r.state_active === 1 ? '启用' : '停用'}
+                />
+              ),
+            },
+            {
+              title: '操作',
+              key: 'option',
+              width: 160,
+              fixed: 'right',
+              render: (_, record) => (
+                <Space size={12}>
+                  <a onClick={() => openReloginModal(record)}>重新扫码</a>
+                  <Popconfirm
+                    title={`停用抖音账号「${record.account_name || `#${record.id}`}」？`}
+                    description="停用后该账号将不再自动发布切片，可在重新扫码后恢复。"
+                    okText="停用"
+                    okButtonProps={{ danger: true }}
+                    cancelText="取消"
+                    onConfirm={() => record.id && handleDelete(record.id)}
+                  >
+                    <a className="lb-danger-link">停用</a>
+                  </Popconfirm>
+                </Space>
+              ),
+            },
+          ]}
+        />
+      </div>
+
       <ModalForm
-        title={reloginAccount ? '重新登录抖音账号' : '新建抖音账号'}
-        width={640}
+        title={
+          reloginAccount
+            ? `重新扫码登录 · ${reloginAccount.account_name || `#${reloginAccount.id}`}`
+            : '新建抖音账号'
+        }
+        width={540}
         form={form}
         open={createOpen}
         onOpenChange={handleCreateOpenChange}
         modalProps={{ destroyOnClose: true }}
         initialValues={{ state_active: 1 }}
         onFinish={async (values) => {
-          if (loginSession?.status !== 'success' && !values.douyin_cookies_filepath) {
+          if (
+            loginSession?.status !== 'success' &&
+            !values.douyin_cookies_filepath
+          ) {
             message.error('请先完成扫码登录');
             return false;
           }
@@ -242,95 +286,60 @@ const DouyinAccountList: React.FC = () => {
           };
           if (reloginAccount?.id) {
             await updateDouyinAccount({ id: reloginAccount.id, ...payload });
-            message.success('账号登录信息已更新');
+            message.success('抖音账号登录态已更新');
           } else {
             await addDouyinAccount(payload);
+            message.success('抖音账号已绑定');
           }
-          actionRef.current?.reload();
+          fetchList();
           return true;
         }}
       >
         <ProFormText
           name="account_name"
           label="账号名称"
-          placeholder="便于区分的名称，如「舞蹈切片号」"
+          placeholder="便于区分的备注名，如「小鹿竖屏切片号」"
           rules={[{ required: true, message: '请输入账号名称' }]}
         />
-        <ProFormText
-          name="douyin_cookies_filepath"
-          label="Cookies 文件路径"
-          placeholder="留空则扫码登录时自动生成"
-        />
-        <Space style={{ marginBottom: 12 }} wrap>
-          <Button
-            icon={<QrcodeOutlined />}
+        <Space direction="vertical" size={12} style={{ width: '100%', marginBottom: 16 }}>
+          <QrLoginPanel
+            imageSrc={loginSession?.qrcode_img}
+            status={loginSession?.status}
             loading={loginLoading}
-            disabled={loginSession?.status === 'waiting'}
-            onClick={handleStartLogin}
-          >
-            启动扫码登录
-          </Button>
-          <Button
-            icon={<StopOutlined />}
-            disabled={loginSession?.status !== 'waiting'}
-            onClick={handleStopLogin}
-          >
-            停止
-          </Button>
-          {loginSession ? (
-            <Tag color={loginStatusColor[loginSession.status] || 'default'}>
-              {loginStatusText[loginSession.status] || loginSession.status}
-            </Tag>
-          ) : null}
+            errorMessage={loginSession?.error_message}
+            startLabel="启动扫码登录"
+            emptyPrompt="点击「启动扫码登录」，使用抖音 App 扫码授权创作者平台"
+            instruction="请使用抖音 App 扫码登录（二维码过期会自动刷新）"
+            onStart={handleStartLogin}
+            onStop={handleStopLogin}
+          />
+          <Collapse
+            ghost
+            items={[
+              {
+                key: 'adv',
+                label: '高级选项：指定凭据保存路径（可选）',
+                children: (
+                  <ProFormText
+                    name="douyin_cookies_filepath"
+                    label="Storage State 文件路径"
+                    placeholder="留空则扫码成功后自动生成"
+                  />
+                ),
+              },
+            ]}
+          />
         </Space>
-        {loginSession?.qrcode_img ? (
-          <div style={{ textAlign: 'center', padding: '8px 0 16px' }}>
-            <img
-              src={loginSession.qrcode_img}
-              alt="抖音登录二维码"
-              style={{ width: 180, height: 180 }}
-            />
-            <div
-              style={{
-                marginTop: 12,
-                color: 'rgba(255,255,255,0.65)',
-                fontSize: 13,
-              }}
-            >
-              请使用抖音 App 扫码登录（二维码过期会自动刷新）
-            </div>
-          </div>
-        ) : (
-          <div
-            style={{
-              minHeight: 180,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: 'rgba(255,255,255,0.45)',
-              fontSize: 13,
-              padding: 12,
-              marginBottom: 12,
-              borderRadius: 6,
-              background: 'rgba(255,255,255,0.04)',
-              border: '1px solid rgba(255,255,255,0.12)',
-            }}
-          >
-            {loginSession
-              ? loginSession.error_message || '正在获取二维码…'
-              : '点击「启动扫码登录」获取二维码'}
-          </div>
-        )}
         <ProFormRadio.Group
           name="state_active"
-          label="状态"
+          label="账号状态"
           options={[
             { label: '启用', value: 1 },
             { label: '停用', value: 0 },
           ]}
         />
       </ModalForm>
-    </>
+    </div>
   );
 };
 

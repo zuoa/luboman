@@ -1,33 +1,123 @@
-// 分区标题：主色左边框强调 + 名称 + 灰色描述（令牌驱动，替代旧硬编码蓝条）
-.sectionTitle {
+// 系统设置分类工作台样式
+
+.workbench {
+  display: grid;
+  grid-template-columns: 224px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.catNav {
+  position: sticky;
+  top: 16px;
   display: flex;
-  align-items: baseline;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  background: var(--lb-bg-container);
+  border: 1px solid var(--lb-border-secondary);
+  border-radius: var(--lb-radius-lg);
+}
+
+.catBtn {
+  display: flex;
+  align-items: flex-start;
   gap: 10px;
-  padding-left: 10px;
-  border-left: 3px solid var(--lb-color-primary);
+  width: 100%;
+  padding: 10px 12px;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--lb-radius);
+  cursor: pointer;
+  transition: background-color var(--lb-duration) var(--lb-ease),
+    border-color var(--lb-duration) var(--lb-ease);
+
+  &:hover {
+    background: var(--lb-bg-elevated);
+  }
 }
 
-.sectionName {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--lb-text);
-  line-height: 1.2;
+.catBtnActive {
+  background: var(--lb-color-primary-soft);
+  border-color: rgba(59, 130, 246, 0.45);
+
+  .catIcon {
+    color: var(--lb-color-primary-hover);
+  }
+
+  .catLabel {
+    color: var(--lb-text);
+  }
 }
 
-.sectionDesc {
-  font-size: 12px;
-  font-weight: 400;
+.catIcon {
+  font-size: 16px;
+  margin-top: 2px;
   color: var(--lb-text-tertiary);
 }
 
-// 字段网格：自适应两列
-.fieldGroup {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-  column-gap: 24px;
+.catMeta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 
-// 提示文案：替代旧蓝框 helpText
+.catLabel {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--lb-text-secondary);
+}
+
+.catDesc {
+  font-size: 11px;
+  color: var(--lb-text-tertiary);
+}
+
+.contentCol {
+  min-width: 0;
+}
+
+.sectionStack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.hiddenPanel {
+  display: none;
+}
+
+.card {
+  padding: 18px 20px 8px;
+  background: var(--lb-bg-container);
+  border: 1px solid var(--lb-border-secondary);
+  border-radius: var(--lb-radius-lg);
+}
+
+.cardHead {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-left: 10px;
+  border-left: 3px solid var(--lb-color-primary);
+  margin-bottom: 16px;
+}
+
+.cardTitle {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--lb-text);
+}
+
+.cardDesc {
+  font-size: 12px;
+  color: var(--lb-text-tertiary);
+}
+
 .tip {
   display: flex;
   align-items: flex-start;
@@ -36,45 +126,88 @@
   padding: 10px 12px;
   border-radius: var(--lb-radius);
   background: var(--lb-bg-elevated);
+  border: 1px solid var(--lb-border-secondary);
   color: var(--lb-text-secondary);
   font-size: 13px;
   line-height: 1.5;
 
   > :global(.anticon) {
-    color: var(--lb-color-primary);
-    margin-top: 2px;
+    color: var(--lb-color-primary-hover);
+    margin-top: 3px;
     flex-shrink: 0;
   }
 }
 
-// 提交操作栏
-.formActions {
-  display: flex;
-  justify-content: flex-end;
-  padding-top: 8px;
-  border-top: 1px solid var(--lb-border-secondary);
+.fieldGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 20px;
 }
 
-// 响应式
-@media (max-width: 768px) {
-  .fieldGroup {
-    grid-template-columns: 1fr;
+.platformPane {
+  padding-top: 6px;
+}
+
+.actionRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.stickySaveBar {
+  position: sticky;
+  bottom: 14px;
+  z-index: 20;
+  margin-top: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-radius: var(--lb-radius-lg);
+  background: var(--lb-bg-spotlight);
+  border: 1px solid rgba(59, 130, 246, 0.5);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+}
+
+.stickyLeft {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--lb-text);
+}
+
+.dirtyDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--lb-warning);
+}
+
+@media (max-width: 920px) {
+  .workbench {
+    grid-template-columns: minmax(0, 1fr);
   }
 
-  .formActions {
-    justify-content: stretch;
+  .catNav {
+    position: static;
+    flex-direction: row;
+    overflow-x: auto;
+  }
 
-    :global(.ant-space) {
-      width: 100%;
-      display: flex;
+  .catBtn {
+    min-width: 140px;
+    flex-shrink: 0;
+  }
+}
 
-      .ant-space-item {
-        flex: 1;
-
-        .ant-btn {
-          width: 100%;
-        }
-      }
-    }
+@media (max-width: 680px) {
+  .fieldGrid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

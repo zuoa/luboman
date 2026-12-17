@@ -1,18 +1,19 @@
-import services from '@/services/luboman';
+import PageHeader from '@/components/PageHeader';
 import { REQUEST_HOST } from '@/constants';
+import services from '@/services/luboman';
 import {
-  ModalForm,
-  ProFormDateTimePicker,
-  ProFormDependency,
-  ProFormRadio,
-  ProFormSelect,
-  ProFormSwitch,
-  ProFormText,
-} from '@ant-design/pro-components';
+  formatRelative,
+  getPlatformMeta,
+  PLATFORM_OPTIONS,
+  proxyImg,
+  STORAGE_LABELS,
+} from '@/utils/format';
 import {
   AppstoreOutlined,
   DeleteOutlined,
   EditOutlined,
+  ExportOutlined,
+  FolderOpenOutlined,
   PlusOutlined,
   ReloadOutlined,
   SearchOutlined,
@@ -20,37 +21,53 @@ import {
   UploadOutlined,
 } from '@ant-design/icons';
 import {
+  DrawerForm,
+  ProFormDateTimePicker,
+  ProFormDependency,
+  ProFormRadio,
+  ProFormSelect,
+  ProFormSwitch,
+  ProFormText,
+} from '@ant-design/pro-components';
+import { history, useSearchParams } from '@umijs/max';
+import {
   Avatar,
-  Badge,
   Button,
-  Col,
+  Collapse,
   Descriptions,
   Empty,
   Form,
+  Input,
   Popconfirm,
-  Row,
   Segmented,
+  Select,
   Space,
   Spin,
+  Switch,
   Table,
   Tag,
   Tooltip,
   Upload,
   message,
 } from 'antd';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import defaultRoomImg from '../../assets/default.jpg';
 import styles from './index.less';
 
-const { listLiveRoom, addLiveRoom, updateLiveRoom, deleteLiveRoom } =
-  services.LiveRoom;
-const { probeLiveRoom } = services.LiveRoom;
+const {
+  listLiveRoom,
+  addLiveRoom,
+  updateLiveRoom,
+  deleteLiveRoom,
+  probeLiveRoom,
+} = services.LiveRoom;
 const { listBiliUploadTemplate } = services.BiliUploadTemplate;
 const { listDouyinUploadTemplate } = services.DouyinUploadTemplate;
 const { uploadCover } = services.Upload;
 
 const VIEW_KEY = 'luboman_liveRoomView';
 type ViewMode = 'table' | 'card';
+type StatusFilter = 'all' | 'live' | 'active' | 'inactive';
 
 const STORAGE_PLATFORM_OPTIONS = [
   { label: '不上传', value: '' },
@@ -60,19 +77,11 @@ const STORAGE_PLATFORM_OPTIONS = [
 ];
 
 const VIDEO_FORMAT_OPTIONS = [
-  { label: 'flv', value: 'flv' },
+  { label: 'flv（推荐）', value: 'flv' },
   { label: 'ts', value: 'ts' },
   { label: 'fmp4', value: 'fmp4' },
 ];
 
-// 网盘平台 → 展示名
-const STORAGE_LABELS: Record<string, string> = {
-  bdpan: '百度网盘',
-  alipan: '阿里云盘',
-  quark: '夸克网盘',
-};
-
-// B 站投稿封面模式（空值 = 跟随投稿模板的 cover_path，保持旧行为）
 const COVER_MODE_OPTIONS = [
   { label: '跟随模板', value: '' },
   { label: '自定义上传', value: 'custom' },
@@ -80,48 +89,7 @@ const COVER_MODE_OPTIONS = [
   { label: '不设置', value: 'none' },
 ];
 
-// 直播平台 → Tag 配色（未命中走默认中性色）
-const PLATFORM_COLORS: Record<string, string> = {
-  douyin: 'cyan',
-  douyu: 'orange',
-  huya: 'red',
-  bili: 'blue',
-  bilibili: 'blue',
-  twitch: 'purple',
-  afreecatv: 'magenta',
-  youtube: 'red',
-};
-
-// 平台存储值 → 显示名（存储键保持旧值以兼容存量数据）
-const PLATFORM_LABELS: Record<string, string> = {
-  afreecatv: 'SOOP',
-};
-
-/** wsrv.nl 图片代理：规避防盗链 + 转 webp */
-const proxyImg = (url?: string, w = 320, h = 180) =>
-  url ? `https://wsrv.nl/?url=${encodeURIComponent(url)}&w=${w}&h=${h}&output=webp` : '';
-
-/** 后端时间字符串 → 相对时间，无法解析则原样返回 */
-function formatRelative(value?: string): string {
-  if (!value) return '';
-  const t = new Date(value).getTime();
-  if (Number.isNaN(t)) return value;
-  const diff = Date.now() - t;
-  if (diff < 0) return value; // 未来时间原样显示
-  const min = Math.floor(diff / 60000);
-  if (min < 1) return '刚刚';
-  if (min < 60) return `${min} 分钟前`;
-  const hr = Math.floor(min / 60);
-  if (hr < 24) return `${hr} 小时前`;
-  const day = Math.floor(hr / 24);
-  if (day < 30) return `${day} 天前`;
-  return value.length > 16 ? `${value.slice(0, 16)}…` : value;
-}
-
-/**
- * 直播间链接「探测」按钮：调用后端按链接抓取平台/房间名/开播状态，
- * 自动回填房间名。挂在输入框 suffix 上，须在 Form 上下文内渲染。
- */
+/** 直播间链接「自动探测」按钮 */
 const ProbeButton: React.FC = () => {
   const form = Form.useFormInstance();
   const [probing, setProbing] = useState(false);
@@ -138,17 +106,16 @@ const ProbeButton: React.FC = () => {
       if (info.room_name) {
         form.setFieldsValue({ room_name: info.room_name });
       }
+      const platform = getPlatformMeta(info.room_platform).label;
       if (info.live_state === 1) {
         message.success(
-          `探测成功：${info.room_platform}${
-            info.room_title ? `｜${info.room_title}` : ''
-          }`,
+          `探测成功：${platform}${info.room_title ? `｜${info.room_title}` : ''}`,
         );
       } else if (info.room_name) {
-        message.info('主播当前未开播，已回填房间名');
+        message.info(`已识别 ${platform}，主播未开播，已自动回填房间名`);
       } else {
         message.warning(
-          `已识别平台：${info.room_platform}；主播未开播，暂无法获取房间名，请手动填写`,
+          `已识别平台：${platform}；主播未开播，请手动填写房间名`,
         );
       }
     } catch {
@@ -172,10 +139,7 @@ const ProbeButton: React.FC = () => {
   );
 };
 
-/**
- * 自定义封面上传：成功后把服务器路径写入隐藏的 custom_cover_path 字段并预览。
- * 编辑已有记录时按文件名推导预览地址（自定义封面固定落盘 {public}/cover/custom/）。
- */
+/** 自定义封面上传组件 */
 const CoverUploadField: React.FC = () => {
   const form = Form.useFormInstance();
   const coverPath = Form.useWatch('custom_cover_path', form);
@@ -189,7 +153,7 @@ const CoverUploadField: React.FC = () => {
       : '');
 
   return (
-    <Form.Item label="封面图片" required>
+    <Form.Item label="自定义封面图" required>
       <Space direction="vertical" size={8}>
         <Space size={8}>
           <Upload
@@ -204,7 +168,6 @@ const CoverUploadField: React.FC = () => {
                 onSuccess?.(res);
                 message.success('封面已上传');
               } catch (e) {
-                // 统一错误层已弹 toast
                 onError?.(e as Error);
               } finally {
                 setUploading(false);
@@ -231,12 +194,12 @@ const CoverUploadField: React.FC = () => {
         {shownUrl ? (
           <img
             src={shownUrl}
-            alt="封面预览"
-            style={{ width: 240, borderRadius: 6, display: 'block' }}
+            alt="自定义封面预览"
+            style={{ width: 220, borderRadius: 8, display: 'block' }}
           />
         ) : (
-          <span style={{ color: 'rgba(255,255,255,0.45)', fontSize: 13 }}>
-            未上传封面时将回退使用投稿模板的封面
+          <span className="lb-muted" style={{ fontSize: 12 }}>
+            未上传时将回退使用投稿模板封面
           </span>
         )}
       </Space>
@@ -244,21 +207,20 @@ const CoverUploadField: React.FC = () => {
   );
 };
 
-/** 最近直播封面预览：开播时后端自动缓存，未开播过则提示 */
 const LiveCoverPreview: React.FC = () => {
   const form = Form.useFormInstance();
   const coverUrl = form.getFieldValue('room_cover_url');
   return (
-    <Form.Item label="封面预览">
+    <Form.Item label="当前缓存封面">
       {coverUrl ? (
         <img
           src={proxyImg(coverUrl)}
           alt="最近直播封面"
-          style={{ width: 240, borderRadius: 6, display: 'block' }}
+          style={{ width: 220, borderRadius: 8, display: 'block' }}
         />
       ) : (
-        <span style={{ color: 'rgba(255,255,255,0.45)', fontSize: 13 }}>
-          暂无直播封面缓存，开播后自动获取；获取失败时回退使用投稿模板的封面
+        <span className="lb-muted" style={{ fontSize: 12 }}>
+          开播后自动缓存最新封面；获取失败时回退使用投稿模板封面
         </span>
       )}
     </Form.Item>
@@ -266,132 +228,171 @@ const LiveCoverPreview: React.FC = () => {
 };
 
 /**
- * 后端 update_live_room 仅更新以下字段（白名单合并）：
- * room_name, room_url, custom_filename, bili_upload_template_id, bili_upload_template_ids,
- * upload_storage_platform, stream_video_format, active_state, active_begin, active_end,
- * auto_dance_clip, bili_upload_clips_only, cover_mode, custom_cover_path,
- * bili_upower_enabled。
- * bili_upload_clips_only 同时作用于 B 站与网盘整录。
- * 故新建/编辑表单仅暴露这些可编辑字段；投稿模板为多选（一份录播可投多个账号）。
+ * 分区清晰的直播间配置表单：
+ * 1. 基础信息与探测  2. 录制与自动切片  3. 多平台分发与封面  4. 高级时段（渐进式披露）
  */
 const RoomFormFields: React.FC = () => (
-  <>
-    <ProFormText
-      name="room_url"
-      label="直播间链接"
-      placeholder="https://..."
-      rules={[{ required: true, message: '请输入直播间链接' }]}
-      fieldProps={{ suffix: <ProbeButton /> }}
-    />
-    <ProFormText name="room_name" label="直播间名称" placeholder="直播间名称" />
-    <ProFormText
-      name="custom_filename"
-      label="自定义文件名"
-      placeholder="{room_name}.%Y_%m_%d_%H_%M_%S.{title}"
-      extra="支持 {room_name} {title} 与 strftime 时间变量"
-    />
-    <ProFormSelect
-      name="bili_upload_template_ids"
-      label="B 站投稿模板"
-      request={async () => {
-        const list = await listBiliUploadTemplate();
-        return (list || []).map((t) => ({
-          label: t.template_name,
-          value: t.id,
-        }));
-      }}
-      placeholder="选择 B 站投稿模板（可多选，每个模板绑定一个账号）"
-      fieldProps={{ mode: 'multiple' }}
-      allowClear
-    />
-    <ProFormSwitch
-      name="bili_upower_enabled"
-      label="充电投稿"
-      extra="开启后，该直播间的 B 站投稿发成充电专属视频；档位在对应投稿账号的「充电」里选。账号未选档位则仍发普通稿。"
-    />
-    <ProFormSelect
-      name="douyin_upload_template_ids"
-      label="抖音投稿模板"
-      request={async () => {
-        const list = await listDouyinUploadTemplate();
-        return (list || []).map((t) => ({
-          label: t.template_name,
-          value: t.id,
-        }));
-      }}
-      placeholder="选择抖音投稿模板（可多选）"
-      extra="只支持切片投稿（如舞蹈切片），不支持完整录播；抖音查重严格：同一切片投多个抖音号易判搬运限流，建议只选一个模板"
-      fieldProps={{ mode: 'multiple' }}
-      allowClear
-    />
-    <ProFormSelect
-      name="upload_storage_platform"
-      label="网盘上传"
-      options={STORAGE_PLATFORM_OPTIONS}
-      placeholder="选择网盘（可选）"
-    />
-    <ProFormSelect
-      name="stream_video_format"
-      label="流封装格式"
-      options={VIDEO_FORMAT_OPTIONS}
-      placeholder="flv"
-    />
-    <ProFormRadio.Group
-      name="cover_mode"
-      label="投稿封面"
-      options={COVER_MODE_OPTIONS}
-      extra="仅作用于 B 站投稿：不设置 = 完全不传封面（B 站自动截帧）；跟随模板 = 使用投稿模板里配置的封面路径"
-    />
-    <ProFormDependency name={['cover_mode']}>
-      {({ cover_mode }) => {
-        if (cover_mode === 'custom') {
-          return (
-            <>
-              <Form.Item name="custom_cover_path" hidden />
-              <CoverUploadField />
-            </>
-          );
-        }
-        if (cover_mode === 'latest_live') {
-          return <LiveCoverPreview />;
-        }
-        return null;
-      }}
-    </ProFormDependency>
-    <ProFormSwitch
-      name="active_state"
-      label="激活状态"
-    />
-    <ProFormSwitch
-      name="auto_dance_clip"
-      label="自动舞蹈切片"
-      tooltip="每个录制分段完成后自动探测三分屏舞蹈片段并切片；跨分段的舞蹈会自动拼接；配置投稿模板后切片会逐个单独投稿到 B 站"
-    />
-    <ProFormDependency name={['auto_dance_clip']}>
-      {({ auto_dance_clip }) => (
-        <ProFormSwitch
-          name="bili_upload_clips_only"
-          label="只投稿切片，不投完整录像"
-          disabled={!auto_dance_clip}
-          extra={
-            auto_dance_clip
-              ? '开启后，录制结束不再自动投稿整场录像到 B 站和网盘；舞蹈切片仍按绑定模板逐条投稿，并上传到已选网盘。录像文件页的手动投稿不受影响。'
-              : '请先打开自动舞蹈切片，否则不会自动投稿'
-          }
+  <div className={styles.drawerFormBody}>
+    <section className={styles.formSection}>
+      <h3 className={styles.formSectionTitle}>基础信息</h3>
+      <ProFormText
+        name="room_url"
+        label="直播间链接"
+        placeholder="粘贴斗鱼 / 抖音 / 虎牙 / B站 / SOOP 等直播间地址"
+        rules={[{ required: true, message: '请输入直播间链接' }]}
+        fieldProps={{ suffix: <ProbeButton /> }}
+      />
+      <div className={styles.twoCol}>
+        <ProFormText
+          name="room_name"
+          label="直播间名称"
+          placeholder="探测可自动回填"
         />
-      )}
-    </ProFormDependency>
-    <ProFormDateTimePicker name="active_begin" label="激活起始时间" />
-    <ProFormDateTimePicker name="active_end" label="激活截止时间" />
-  </>
+        <ProFormSwitch name="active_state" label="启用自动监控与录制" />
+      </div>
+    </section>
+
+    <section className={styles.formSection}>
+      <h3 className={styles.formSectionTitle}>录制与自动切片</h3>
+      <div className={styles.twoCol}>
+        <ProFormSelect
+          name="stream_video_format"
+          label="流封装格式"
+          options={VIDEO_FORMAT_OPTIONS}
+          placeholder="默认 flv"
+        />
+        <ProFormSelect
+          name="upload_storage_platform"
+          label="网盘备份"
+          options={STORAGE_PLATFORM_OPTIONS}
+          placeholder="可选"
+        />
+      </div>
+      <ProFormText
+        name="custom_filename"
+        label="自定义文件名模板"
+        placeholder="{room_name}.%Y_%m_%d_%H_%M_%S.{title}"
+        extra="留空使用全局规则；支持 {room_name} {title} 与 strftime 变量"
+      />
+      <div className={styles.switchStack}>
+        <ProFormSwitch
+          name="auto_dance_clip"
+          label="自动探测舞蹈切片"
+          extra="录制分段结束后自动识别三分屏舞蹈画面并切片，跨分段舞蹈自动拼接"
+        />
+        <ProFormDependency name={['auto_dance_clip']}>
+          {({ auto_dance_clip }) => (
+            <ProFormSwitch
+              name="bili_upload_clips_only"
+              label="仅自动投稿切片（不投整场录像）"
+              disabled={!auto_dance_clip}
+              extra={
+                auto_dance_clip
+                  ? '开启后下播不再自动上传整场录像到 B 站和网盘；手动投稿不受影响'
+                  : '需先开启「自动探测舞蹈切片」'
+              }
+            />
+          )}
+        </ProFormDependency>
+      </div>
+    </section>
+
+    <section className={styles.formSection}>
+      <h3 className={styles.formSectionTitle}>多平台投稿分发</h3>
+      <ProFormSelect
+        name="bili_upload_template_ids"
+        label="B 站投稿模板"
+        request={async () => {
+          const list = await listBiliUploadTemplate();
+          return (list || []).map((t) => ({
+            label: t.template_name,
+            value: t.id,
+          }));
+        }}
+        placeholder="可多选，一份录播可自动投往多个 B 站账号"
+        fieldProps={{ mode: 'multiple' }}
+        allowClear
+      />
+      <ProFormSwitch
+        name="bili_upower_enabled"
+        label="B 站充电专属投稿"
+        extra="档位需在「发布配置 → B 站账号」中配置；账号未设档位时仍发普通稿"
+      />
+      <ProFormRadio.Group
+        name="cover_mode"
+        label="B 站投稿封面"
+        options={COVER_MODE_OPTIONS}
+        extra="不设置 = 由 B 站自动截帧；跟随模板 = 使用所选模板的封面"
+      />
+      <ProFormDependency name={['cover_mode']}>
+        {({ cover_mode }) => {
+          if (cover_mode === 'custom') {
+            return (
+              <>
+                <Form.Item name="custom_cover_path" hidden />
+                <CoverUploadField />
+              </>
+            );
+          }
+          if (cover_mode === 'latest_live') {
+            return <LiveCoverPreview />;
+          }
+          return null;
+        }}
+      </ProFormDependency>
+      <ProFormSelect
+        name="douyin_upload_template_ids"
+        label="抖音投稿模板（仅作用于切片）"
+        request={async () => {
+          const list = await listDouyinUploadTemplate();
+          return (list || []).map((t) => ({
+            label: t.template_name,
+            value: t.id,
+          }));
+        }}
+        placeholder="选择抖音投稿模板"
+        extra="抖音查重严格，建议一个直播间只绑定一个抖音模板"
+        fieldProps={{ mode: 'multiple' }}
+        allowClear
+      />
+    </section>
+
+    <Collapse
+      ghost
+      className={styles.advancedCollapse}
+      items={[
+        {
+          key: 'schedule',
+          label: '高级选项：生效时段限制（可选）',
+          children: (
+            <div className={styles.twoCol}>
+              <ProFormDateTimePicker name="active_begin" label="激活起始时间" />
+              <ProFormDateTimePicker name="active_end" label="激活截止时间" />
+            </div>
+          ),
+        },
+      ]}
+    />
+  </div>
 );
 
 const LiveRoomList: React.FC = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [list, setList] = useState<API.LiveRoomInfo[]>([]);
   const [loading, setLoading] = useState(false);
+  const [togglingId, setTogglingId] = useState<number>();
   const [templateMap, setTemplateMap] = useState<Record<number, string>>({});
-  const [douyinTemplateMap, setDouyinTemplateMap] = useState<Record<number, string>>({});
-  // 视图模式持久化：默认表格，记忆上次选择
+  const [douyinTemplateMap, setDouyinTemplateMap] = useState<
+    Record<number, string>
+  >({});
+
+  const [keyword, setKeyword] = useState('');
+  const [platformFilter, setPlatformFilter] = useState<string>();
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>(() => {
+    const f = searchParams.get('filter');
+    if (f === 'live' || f === 'active' || f === 'inactive') return f;
+    return 'all';
+  });
   const [view, setView] = useState<ViewMode>(() =>
     localStorage.getItem(VIEW_KEY) === 'card' ? 'card' : 'table',
   );
@@ -404,7 +405,6 @@ const LiveRoomList: React.FC = () => {
       const data = await listLiveRoom();
       setList(Array.isArray(data) ? data : []);
     } catch {
-      // 统一错误层已弹 toast
       setList([]);
     } finally {
       setLoading(false);
@@ -413,26 +413,48 @@ const LiveRoomList: React.FC = () => {
 
   useEffect(() => {
     fetchData();
-    // 拉取投稿模板名映射，供表格/卡片展示
-    listBiliUploadTemplate()
-      .then((list) => {
+    listBiliUploadTemplate({ skipErrorHandler: true })
+      .then((res) => {
         const map: Record<number, string> = {};
-        (list || []).forEach((t) => {
+        (res || []).forEach((t) => {
           if (t.id != null) map[t.id] = t.template_name;
         });
         setTemplateMap(map);
       })
       .catch(() => {});
-    listDouyinUploadTemplate()
-      .then((list) => {
+    listDouyinUploadTemplate({ skipErrorHandler: true })
+      .then((res) => {
         const map: Record<number, string> = {};
-        (list || []).forEach((t) => {
+        (res || []).forEach((t) => {
           if (t.id != null) map[t.id] = t.template_name;
         });
         setDouyinTemplateMap(map);
       })
       .catch(() => {});
   }, [fetchData]);
+
+  // 响应从总览页跳转过来的 ?create=1 或 ?editId=X
+  useEffect(() => {
+    if (searchParams.get('create') === '1') {
+      setCreateOpen(true);
+      const next = new URLSearchParams(searchParams);
+      next.delete('create');
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
+
+  useEffect(() => {
+    const editIdParam = searchParams.get('editId');
+    if (editIdParam && list.length > 0) {
+      const target = list.find((r) => String(r.id) === editIdParam);
+      if (target) {
+        setEditing(target);
+        const next = new URLSearchParams(searchParams);
+        next.delete('editId');
+        setSearchParams(next, { replace: true });
+      }
+    }
+  }, [searchParams, setSearchParams, list]);
 
   const changeView = (v: ViewMode) => {
     setView(v);
@@ -441,10 +463,29 @@ const LiveRoomList: React.FC = () => {
 
   const handleDelete = async (id: number) => {
     await deleteLiveRoom(id);
+    message.success('直播间已删除');
     fetchData();
   };
 
-  // 投稿模板名列表（多模板，带回退：旧数据只有单模板字段）
+  const handleToggleActive = async (room: API.LiveRoomInfo, nextActive: boolean) => {
+    if (!room.id) return;
+    setTogglingId(room.id);
+    try {
+      await updateLiveRoom({
+        id: room.id,
+        active_state: nextActive ? 1 : 0,
+      });
+      message.success(
+        nextActive
+          ? `已开启「${room.room_name || room.room_url}」监控`
+          : `已停用「${room.room_name || room.room_url}」监控`,
+      );
+      fetchData();
+    } finally {
+      setTogglingId(undefined);
+    }
+  };
+
   const templateLabels = (r: API.LiveRoomInfo): string[] => {
     const ids =
       r.bili_upload_template_ids && r.bili_upload_template_ids.length > 0
@@ -452,349 +493,503 @@ const LiveRoomList: React.FC = () => {
         : r.bili_upload_template_id != null
           ? [r.bili_upload_template_id]
           : [];
-    return ids.map((id) => templateMap[id] || `投稿 #${id}`);
+    return ids.map((id) => templateMap[id] || `B站模板 #${id}`);
   };
 
   const douyinTemplateLabels = (r: API.LiveRoomInfo): string[] =>
     (r.douyin_upload_template_ids || []).map(
-      (id) => douyinTemplateMap[id] || `抖音投稿 #${id}`,
+      (id) => douyinTemplateMap[id] || `抖音模板 #${id}`,
     );
 
-  const toolbar = (
-    <div className={styles.toolbar}>
-      <span className={styles.title}>直播间管理</span>
-      <Space>
-        <Segmented
-          value={view}
-          onChange={(v) => changeView(v as ViewMode)}
-          options={[
-            { label: '表格', value: 'table', icon: <TableOutlined /> },
-            { label: '卡片', value: 'card', icon: <AppstoreOutlined /> },
-          ]}
-        />
-        <Button icon={<ReloadOutlined />} loading={loading} onClick={fetchData}>
-          刷新
-        </Button>
-        <Button
-          type="primary"
-          icon={<PlusOutlined />}
-          onClick={() => setCreateOpen(true)}
-        >
-          新建
-        </Button>
-      </Space>
-    </div>
+  const filteredList = useMemo(() => {
+    const kw = keyword.trim().toLowerCase();
+    return list.filter((r) => {
+      if (statusFilter === 'live' && r.live_state !== 1) return false;
+      if (statusFilter === 'active' && r.active_state !== 1) return false;
+      if (statusFilter === 'inactive' && r.active_state === 1) return false;
+      if (
+        platformFilter &&
+        (r.room_platform || '').toLowerCase() !== platformFilter.toLowerCase()
+      ) {
+        return false;
+      }
+      if (kw) {
+        const hay = [r.room_name, r.room_owner, r.room_title, r.room_url]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+  }, [list, keyword, platformFilter, statusFilter]);
+
+  const liveCount = useMemo(
+    () => list.filter((r) => r.live_state === 1).length,
+    [list],
+  );
+  const recordingCount = useMemo(
+    () => list.filter((r) => r.status === 'WORKING').length,
+    [list],
   );
 
-  return (
-    <>
-      {toolbar}
+  const renderDispatchTags = (r: API.LiveRoomInfo) => {
+    const items: { label: string; color: string }[] = [
+      ...templateLabels(r).map((label) => ({ label, color: 'blue' })),
+      ...douyinTemplateLabels(r).map((label) => ({ label, color: 'magenta' })),
+    ];
+    if (r.upload_storage_platform) {
+      items.push({
+        label:
+          STORAGE_LABELS[r.upload_storage_platform] ||
+          r.upload_storage_platform,
+        color: 'geekblue',
+      });
+    }
+    if (!items.length) return <span className="lb-muted">仅本地录制</span>;
+    const shown = items.slice(0, 2);
+    const rest = items.slice(2);
+    return (
+      <Space size={4} wrap>
+        {shown.map((item) => (
+          <Tag key={`${item.color}-${item.label}`} color={item.color}>
+            {item.label}
+          </Tag>
+        ))}
+        {rest.length > 0 ? (
+          <Tooltip title={rest.map((x) => x.label).join('、')}>
+            <Tag>+{rest.length}</Tag>
+          </Tooltip>
+        ) : null}
+      </Space>
+    );
+  };
 
-      {view === 'table' ? (
-        <Table<API.LiveRoomInfo>
-          rowKey="id"
-          dataSource={list}
-          loading={loading}
-          pagination={false}
-          size="middle"
-          expandable={{
-            rowExpandable: (r) =>
-              !!(r.custom_filename || r.active_begin || r.active_end),
-            expandedRowRender: (r) => (
-              <Descriptions
-                size="small"
-                column={{ xs: 1, sm: 2, md: 3 }}
-                colon={false}
-                style={{ marginLeft: 46 }}
-                labelStyle={{ color: 'var(--lb-text-tertiary)', width: 96 }}
-              >
-                <Descriptions.Item label="ID">{r.id ?? '-'}</Descriptions.Item>
-                <Descriptions.Item label="流封装格式">
-                  {r.stream_video_format || 'flv'}
-                </Descriptions.Item>
-                <Descriptions.Item label="激活时段">
-                  {r.active_begin || '—'} ~ {r.active_end || '—'}
-                </Descriptions.Item>
-                <Descriptions.Item label="自定义文件名" span={3}>
-                  <code className={styles.codeInline}>
-                    {r.custom_filename || '-'}
-                  </code>
-                </Descriptions.Item>
-              </Descriptions>
-            ),
-          }}
-          columns={[
-            {
-              title: '直播间',
-              dataIndex: 'room_name',
-              render: (_, r) => (
-                <div className={styles.roomCell}>
-                  <Avatar
-                    src={proxyImg(r.room_owner_avatar, 64, 64) || undefined}
-                    size={34}
-                  >
-                    {(r.room_name || '?').slice(0, 1)}
-                  </Avatar>
-                  <div className={styles.roomCellInfo}>
-                    <a
-                      href={r.room_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className={styles.roomCellName}
-                      title={r.room_name || ''}
-                    >
-                      {r.room_name || r.room_url}
-                    </a>
-                    <div
-                      className={styles.roomCellSub}
-                      title={r.room_title || r.room_owner || ''}
-                    >
-                      {r.room_title ||
-                        (r.room_owner ? `@${r.room_owner}` : '')}
-                    </div>
-                  </div>
-                </div>
-              ),
-            },
-            {
-              title: '平台',
-              dataIndex: 'room_platform',
-              width: 90,
-              render: (_, r) =>
-                r.room_platform ? (
-                  <Tag color={PLATFORM_COLORS[r.room_platform!.toLowerCase()]}>
-                    {PLATFORM_LABELS[r.room_platform!.toLowerCase()] || r.room_platform}
-                  </Tag>
-                ) : (
-                  <span className={styles.muted}>-</span>
-                ),
-            },
-            {
-              title: '状态',
-              width: 150,
-              render: (_, r) => (
-                <Space size={4} wrap>
-                  <Badge
-                    status={r.live_state === 1 ? 'error' : 'default'}
-                    text={r.live_state === 1 ? '直播中' : '未开播'}
-                  />
-                  {r.status === 'WORKING' && (
-                    <Tag color="processing">录制中</Tag>
-                  )}
-                </Space>
-              ),
-            },
-            {
-              title: '投稿 / 网盘',
-              width: 180,
-              render: (_, r) => {
-                const tmpls = templateLabels(r);
-                const douyinTmpls = douyinTemplateLabels(r);
-                const storage = r.upload_storage_platform
-                  ? STORAGE_LABELS[r.upload_storage_platform] ||
-                    r.upload_storage_platform
-                  : null;
-                if (!tmpls.length && !douyinTmpls.length && !storage)
-                  return <span className={styles.muted}>-</span>;
-                return (
-                  <Space size={4} wrap>
-                    {tmpls.map((name) => (
-                      <Tag key={name} color="blue">
-                        {name}
-                      </Tag>
-                    ))}
-                    {douyinTmpls.map((name) => (
-                      <Tag key={name} color="magenta">
-                        {name}
-                      </Tag>
-                    ))}
-                    {storage && <Tag color="geekblue">{storage}</Tag>}
-                  </Space>
-                );
-              },
-            },
-            {
-              title: '最后直播',
-              dataIndex: 'last_living_time',
-              width: 130,
-              render: (_, r) => {
-                const rel = formatRelative(r.last_living_time);
-                return rel ? (
-                  <Tooltip title={r.last_living_time}>
-                    <span className={styles.muted}>{rel}</span>
-                  </Tooltip>
-                ) : (
-                  <span className={styles.muted}>从未</span>
-                );
-              },
-            },
-            {
-              title: '激活',
-              dataIndex: 'active_state',
-              width: 84,
-              render: (_, r) => (
-                <Badge
-                  status={r.active_state === 1 ? 'success' : 'warning'}
-                  text={r.active_state === 1 ? '已激活' : '未激活'}
-                />
-              ),
-            },
-            {
-              title: '操作',
-              key: 'option',
-              width: 96,
-              render: (_, r) => (
-                <Space>
-                  <a onClick={() => setEditing(r)}>编辑</a>
-                  <Popconfirm
-                    title={`确认删除「${r.room_name || r.room_url}」？`}
-                    description="删除后将停止录制"
-                    onConfirm={() => r.id && handleDelete(r.id)}
-                  >
-                    <a className={styles.dangerLink}>删除</a>
-                  </Popconfirm>
-                </Space>
-              ),
-            },
+  return (
+    <div className="lb-page">
+      <PageHeader
+        title="直播间监控"
+        subtitle={`共 ${list.length} 个直播间 · ${liveCount} 直播中 · ${recordingCount} 录制中`}
+        extra={
+          <>
+            <Segmented
+              value={view}
+              onChange={(v) => changeView(v as ViewMode)}
+              options={[
+                { label: '表格', value: 'table', icon: <TableOutlined /> },
+                { label: '卡片', value: 'card', icon: <AppstoreOutlined /> },
+              ]}
+            />
+            <Button icon={<ReloadOutlined />} loading={loading} onClick={fetchData}>
+              刷新
+            </Button>
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
+              onClick={() => setCreateOpen(true)}
+            >
+              新建直播间
+            </Button>
+          </>
+        }
+      />
+
+      {/* 紧凑筛选工具条 */}
+      <div className={styles.filterBar}>
+        <Input
+          allowClear
+          prefix={<SearchOutlined className="lb-muted" />}
+          placeholder="搜索房间名 / 主播 / 标题 / 链接"
+          value={keyword}
+          onChange={(e) => setKeyword(e.target.value)}
+          className={styles.searchInput}
+        />
+        <Select
+          allowClear
+          placeholder="全部平台"
+          value={platformFilter}
+          onChange={setPlatformFilter}
+          options={PLATFORM_OPTIONS}
+          className={styles.platformSelect}
+        />
+        <Segmented
+          value={statusFilter}
+          onChange={(v) => setStatusFilter(v as StatusFilter)}
+          options={[
+            { label: `全部 (${list.length})`, value: 'all' },
+            { label: `直播中 (${liveCount})`, value: 'live' },
+            { label: '已激活', value: 'active' },
+            { label: '已停用', value: 'inactive' },
           ]}
         />
+      </div>
+
+      {view === 'table' ? (
+        <div className="lb-panel">
+          <Table<API.LiveRoomInfo>
+            rowKey="id"
+            dataSource={filteredList}
+            loading={loading}
+            pagination={false}
+            size="middle"
+            scroll={{ x: 960 }}
+            locale={{
+              emptyText: (
+                <Empty
+                  description={
+                    list.length ? '无匹配的直播间' : '尚未添加任何直播间'
+                  }
+                />
+              ),
+            }}
+            expandable={{
+              rowExpandable: (r) =>
+                !!(r.custom_filename || r.active_begin || r.active_end),
+              expandedRowRender: (r) => (
+                <Descriptions
+                  size="small"
+                  column={{ xs: 1, sm: 2, md: 3 }}
+                  colon={false}
+                  style={{ paddingLeft: 12 }}
+                >
+                  <Descriptions.Item label="流封装格式">
+                    <span className="lb-mono">
+                      {r.stream_video_format || 'flv'}
+                    </span>
+                  </Descriptions.Item>
+                  <Descriptions.Item label="生效时段">
+                    <span className="lb-mono">
+                      {r.active_begin || '不限'} ~ {r.active_end || '不限'}
+                    </span>
+                  </Descriptions.Item>
+                  <Descriptions.Item label="自动切片">
+                    {r.auto_dance_clip === 1
+                      ? r.bili_upload_clips_only === 1
+                        ? '开启（仅投切片）'
+                        : '开启（整录+切片）'
+                      : '关闭'}
+                  </Descriptions.Item>
+                  <Descriptions.Item label="文件名模板" span={3}>
+                    <code className={styles.codeInline}>
+                      {r.custom_filename || '使用全局默认规则'}
+                    </code>
+                  </Descriptions.Item>
+                </Descriptions>
+              ),
+            }}
+            columns={[
+              {
+                title: '直播间',
+                dataIndex: 'room_name',
+                width: 280,
+                render: (_, r) => (
+                  <div className={styles.roomCell}>
+                    <Avatar
+                      src={proxyImg(r.room_owner_avatar, 64, 64) || undefined}
+                      size={36}
+                      className={styles.cellAvatar}
+                    >
+                      {(r.room_name || '?').slice(0, 1)}
+                    </Avatar>
+                    <div className={styles.roomCellInfo}>
+                      <div className={styles.roomNameLine}>
+                        <a
+                          href={r.room_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className={styles.roomCellName}
+                          title={r.room_name || r.room_url}
+                        >
+                          {r.room_name || r.room_url}
+                        </a>
+                        {r.auto_dance_clip === 1 ? (
+                          <Tag color="purple" className={styles.miniTag}>
+                            切片
+                          </Tag>
+                        ) : null}
+                        {r.bili_upower_enabled === 1 ? (
+                          <Tag color="gold" className={styles.miniTag}>
+                            充电
+                          </Tag>
+                        ) : null}
+                      </div>
+                      <div
+                        className={styles.roomCellSub}
+                        title={r.room_title || r.room_owner || ''}
+                      >
+                        {r.room_title ||
+                          (r.room_owner ? `@${r.room_owner}` : '暂无标题')}
+                      </div>
+                    </div>
+                  </div>
+                ),
+              },
+              {
+                title: '平台',
+                dataIndex: 'room_platform',
+                width: 86,
+                render: (_, r) => {
+                  const p = getPlatformMeta(r.room_platform);
+                  return <Tag color={p.color}>{p.label}</Tag>;
+                },
+              },
+              {
+                title: '状态',
+                width: 140,
+                render: (_, r) => (
+                  <Space size={6} wrap>
+                    <span
+                      className={`${styles.stateDot} ${
+                        r.live_state === 1 ? styles.dotLive : styles.dotOff
+                      }`}
+                    >
+                      {r.live_state === 1 ? '直播中' : '未开播'}
+                    </span>
+                    {r.status === 'WORKING' ? (
+                      <Tag color="cyan">录制中</Tag>
+                    ) : null}
+                  </Space>
+                ),
+              },
+              {
+                title: '自动分发',
+                width: 210,
+                render: (_, r) => renderDispatchTags(r),
+              },
+              {
+                title: '最后直播',
+                dataIndex: 'last_living_time',
+                width: 110,
+                render: (_, r) => {
+                  const rel = formatRelative(r.last_living_time);
+                  return rel ? (
+                    <Tooltip title={r.last_living_time}>
+                      <span className="lb-muted lb-num">{rel}</span>
+                    </Tooltip>
+                  ) : (
+                    <span className="lb-muted">从未</span>
+                  );
+                },
+              },
+              {
+                title: '监控',
+                dataIndex: 'active_state',
+                width: 84,
+                render: (_, r) => {
+                  const active = r.active_state === 1;
+                  const isWorking = r.status === 'WORKING';
+                  const sw = (
+                    <Switch
+                      size="small"
+                      checked={active}
+                      loading={togglingId === r.id}
+                      aria-label={`切换 ${r.room_name || '直播间'} 监控状态`}
+                      onChange={(checked) => {
+                        if (!checked && isWorking) return;
+                        handleToggleActive(r, checked);
+                      }}
+                    />
+                  );
+                  if (active && isWorking) {
+                    return (
+                      <Popconfirm
+                        title="停用正在录制的直播间？"
+                        description="停用后将中断当前录制任务，确认继续？"
+                        okText="确认停用"
+                        cancelText="取消"
+                        onConfirm={() => handleToggleActive(r, false)}
+                      >
+                        <span>{sw}</span>
+                      </Popconfirm>
+                    );
+                  }
+                  return sw;
+                },
+              },
+              {
+                title: '操作',
+                key: 'option',
+                width: 150,
+                fixed: 'right',
+                render: (_, r) => (
+                  <Space size={10}>
+                    <a
+                      onClick={() =>
+                        r.id != null &&
+                        history.push(`/recordFile?roomId=${r.id}`)
+                      }
+                    >
+                      录像
+                    </a>
+                    <a onClick={() => setEditing(r)}>编辑</a>
+                    <Popconfirm
+                      title={`删除「${r.room_name || r.room_url}」？`}
+                      description="删除后将停止该直播间的录制监控，已录制的本地文件不受影响。"
+                      okText="删除"
+                      okButtonProps={{ danger: true }}
+                      cancelText="取消"
+                      onConfirm={() => r.id && handleDelete(r.id)}
+                    >
+                      <a className="lb-danger-link">删除</a>
+                    </Popconfirm>
+                  </Space>
+                ),
+              },
+            ]}
+          />
+        </div>
       ) : loading ? (
         <div className={styles.center}>
           <Spin size="large" />
         </div>
-      ) : !list.length ? (
-        <Empty description="暂无直播间" style={{ marginTop: 48 }} />
+      ) : !filteredList.length ? (
+        <div className={styles.emptyBox}>
+          <Empty
+            description={list.length ? '无匹配的直播间' : '暂无直播间'}
+          />
+        </div>
       ) : (
-        <Row gutter={[16, 16]} className={styles.cardsRow}>
-          {list.map((r) => {
+        <div className={styles.cardsGrid}>
+          {filteredList.map((r) => {
             const isLive = r.live_state === 1;
             const recording = r.status === 'WORKING';
+            const platform = getPlatformMeta(r.room_platform);
             return (
-              <Col key={r.id ?? r.room_url} xs={24} sm={12} md={8} lg={8} xl={6}>
-                <div className={styles.card}>
-                  <div className={styles.imageContainer}>
-                    <img
-                      src={proxyImg(r.room_cover_url, 400, 225) || defaultRoomImg}
-                      alt={r.room_name}
-                      style={{ opacity: isLive ? 1 : 0.35 }}
-                      onError={(e) => {
-                        e.currentTarget.onerror = null;
-                        e.currentTarget.src = defaultRoomImg;
-                      }}
-                    />
-                    <div className={styles.liveStatusBadge}>
-                      <span
-                        className={`${styles.liveStatus} ${
-                          isLive ? styles.live : styles.offline
-                        }`}
-                      >
-                        {isLive ? '直播中' : '未开播'}
-                      </span>
-                    </div>
-                    <div className={styles.platformBadge}>
-                      <span className={styles.platformTag}>
-                        {(r.room_platform && PLATFORM_LABELS[r.room_platform.toLowerCase()]) || r.room_platform || '未知'}
-                      </span>
-                    </div>
-                    {recording && (
-                      <div className={styles.recBadge}>录制中</div>
-                    )}
+              <article key={r.id ?? r.room_url} className={styles.card}>
+                <div className={styles.imageContainer}>
+                  <img
+                    src={proxyImg(r.room_cover_url, 440, 248) || defaultRoomImg}
+                    alt={r.room_name || '直播间封面'}
+                    style={{ opacity: isLive ? 1 : 0.4 }}
+                    onError={(e) => {
+                      e.currentTarget.onerror = null;
+                      e.currentTarget.src = defaultRoomImg;
+                    }}
+                  />
+                  <div className={styles.cardOverlayTop}>
+                    <span
+                      className={`${styles.liveStatus} ${
+                        isLive ? styles.live : styles.offline
+                      }`}
+                    >
+                      {isLive ? 'LIVE' : '未开播'}
+                    </span>
+                    <span className={styles.platformTag}>{platform.label}</span>
                   </div>
+                  {recording ? (
+                    <div className={styles.recBadge}>REC 录制中</div>
+                  ) : null}
+                </div>
 
-                  <div className={styles.roomInfo}>
-                    <div className={styles.streamerInfo}>
-                      <Avatar
-                        src={proxyImg(r.room_owner_avatar, 64, 64) || undefined}
-                        size={32}
-                      >
-                        {(r.room_name || '?').slice(0, 1)}
-                      </Avatar>
-                      <div className={styles.roomDetails}>
-                        <div className={styles.roomName}>
-                          <a
-                            href={r.room_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            title={r.room_name}
-                          >
-                            {r.room_name || r.room_url}
-                          </a>
-                        </div>
-                        <div
-                          className={styles.roomTitle}
-                          title={r.room_title || ''}
+                <div className={styles.roomInfo}>
+                  <div className={styles.streamerInfo}>
+                    <Avatar
+                      src={proxyImg(r.room_owner_avatar, 64, 64) || undefined}
+                      size={34}
+                      className={styles.cellAvatar}
+                    >
+                      {(r.room_name || '?').slice(0, 1)}
+                    </Avatar>
+                    <div className={styles.roomDetails}>
+                      <div className={styles.roomName}>
+                        <a
+                          href={r.room_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={r.room_name}
                         >
-                          {r.room_title || '暂无标题'}
-                        </div>
-                        <div className={styles.lastLiveTime}>
-                          {isLive
-                            ? '正在直播'
-                            : formatRelative(r.last_living_time) || '从未直播'}
-                        </div>
+                          {r.room_name || r.room_url}
+                        </a>
+                      </div>
+                      <div
+                        className={styles.roomTitle}
+                        title={r.room_title || ''}
+                      >
+                        {r.room_title || '暂无标题'}
+                      </div>
+                      <div className={`${styles.lastLiveTime} lb-num`}>
+                        {isLive
+                          ? '正在直播'
+                          : formatRelative(r.last_living_time) || '从未直播'}
                       </div>
                     </div>
+                  </div>
 
-                    <div className={styles.cardTags}>
-                      {templateLabels(r).map((name) => (
-                        <Tag key={name} color="blue">
-                          {name}
-                        </Tag>
-                      ))}
-                      {douyinTemplateLabels(r).map((name) => (
-                        <Tag key={name} color="magenta">
-                          {name}
-                        </Tag>
-                      ))}
-                      {r.upload_storage_platform && (
-                        <Tag color="geekblue">
-                          {STORAGE_LABELS[r.upload_storage_platform] ||
-                            r.upload_storage_platform}
-                        </Tag>
-                      )}
-                      {r.active_state !== 1 && <Tag>未激活</Tag>}
-                    </div>
+                  <div className={styles.cardTags}>
+                    {renderDispatchTags(r)}
+                    {r.active_state !== 1 ? <Tag>已停用</Tag> : null}
+                  </div>
 
-                    <div className={styles.cardActions}>
+                  <div className={styles.cardActions}>
+                    <Button
+                      size="small"
+                      type="text"
+                      icon={<FolderOpenOutlined />}
+                      onClick={() =>
+                        r.id != null &&
+                        history.push(`/recordFile?roomId=${r.id}`)
+                      }
+                    >
+                      录像
+                    </Button>
+                    <Button
+                      size="small"
+                      type="text"
+                      icon={<EditOutlined />}
+                      onClick={() => setEditing(r)}
+                    >
+                      编辑
+                    </Button>
+                    <Tooltip title="打开原链接">
                       <Button
                         size="small"
                         type="text"
-                        icon={<EditOutlined />}
-                        onClick={() => setEditing(r)}
-                      >
-                        编辑
-                      </Button>
-                      <Popconfirm
-                        title={`确认删除「${r.room_name || r.room_url}」？`}
-                        description="删除后将停止录制"
-                        onConfirm={() => r.id && handleDelete(r.id)}
-                      >
-                        <Button
-                          size="small"
-                          type="text"
-                          danger
-                          icon={<DeleteOutlined />}
-                        >
-                          删除
-                        </Button>
-                      </Popconfirm>
-                    </div>
+                        icon={<ExportOutlined />}
+                        href={r.room_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      />
+                    </Tooltip>
+                    <Popconfirm
+                      title={`删除「${r.room_name || r.room_url}」？`}
+                      description="删除后将停止录制监控，本地录像文件不受影响。"
+                      okText="删除"
+                      okButtonProps={{ danger: true }}
+                      cancelText="取消"
+                      onConfirm={() => r.id && handleDelete(r.id)}
+                    >
+                      <Button
+                        size="small"
+                        type="text"
+                        danger
+                        icon={<DeleteOutlined />}
+                        aria-label={`删除 ${r.room_name || '直播间'}`}
+                      />
+                    </Popconfirm>
                   </div>
                 </div>
-              </Col>
+              </article>
             );
           })}
-        </Row>
+        </div>
       )}
 
-      <ModalForm
+      <DrawerForm
         title="新建直播间"
+        width={580}
         open={createOpen}
         onOpenChange={setCreateOpen}
-        modalProps={{ destroyOnClose: true }}
-        initialValues={{ active_state: true, auto_dance_clip: false, bili_upload_clips_only: false, bili_upower_enabled: false, cover_mode: '' }}
+        drawerProps={{ destroyOnClose: true }}
+        initialValues={{
+          active_state: true,
+          auto_dance_clip: false,
+          bili_upload_clips_only: false,
+          bili_upower_enabled: false,
+          cover_mode: '',
+        }}
         onFinish={async (values) => {
           if (values.cover_mode === 'custom' && !values.custom_cover_path) {
-            message.warning('请选择「自定义上传」后上传封面图片，或改用其他封面模式');
+            message.warning('请上传自定义封面图片，或改用其他封面模式');
             return false;
           }
           await addLiveRoom({
@@ -803,22 +998,24 @@ const LiveRoomList: React.FC = () => {
             auto_dance_clip: values.auto_dance_clip ? 1 : 0,
             bili_upload_clips_only: values.bili_upload_clips_only ? 1 : 0,
             bili_upower_enabled: values.bili_upower_enabled ? 1 : 0,
-          });
+          } as API.LiveRoomInfo);
+          message.success('直播间已创建');
           fetchData();
           return true;
         }}
       >
         <RoomFormFields />
-      </ModalForm>
+      </DrawerForm>
 
-      <ModalForm
+      <DrawerForm
         key={editing?.id ?? 'closed'}
-        title="编辑直播间"
+        title={`编辑直播间${editing?.room_name ? ` · ${editing.room_name}` : ''}`}
+        width={580}
         open={!!editing}
         onOpenChange={(open) => {
           if (!open) setEditing(undefined);
         }}
-        modalProps={{ destroyOnClose: true }}
+        drawerProps={{ destroyOnClose: true }}
         initialValues={
           editing
             ? {
@@ -829,7 +1026,6 @@ const LiveRoomList: React.FC = () => {
                 bili_upower_enabled:
                   editing.bili_upower_enabled === 1 ||
                   !!editing.bili_upower_level_id,
-                // 多选字段：null 归一为 undefined；兼容只有旧单模板字段的历史数据
                 bili_upload_template_ids:
                   editing.bili_upload_template_ids ??
                   (editing.bili_upload_template_id != null
@@ -837,7 +1033,6 @@ const LiveRoomList: React.FC = () => {
                     : undefined),
                 douyin_upload_template_ids:
                   editing.douyin_upload_template_ids ?? undefined,
-                // null 归一为 ''（跟随模板），对齐 Radio 选项值
                 cover_mode: editing.cover_mode ?? '',
               }
             : undefined
@@ -845,7 +1040,7 @@ const LiveRoomList: React.FC = () => {
         onFinish={async (values) => {
           if (!editing?.id) return false;
           if (values.cover_mode === 'custom' && !values.custom_cover_path) {
-            message.warning('请选择「自定义上传」后上传封面图片，或改用其他封面模式');
+            message.warning('请上传自定义封面图片，或改用其他封面模式');
             return false;
           }
           await updateLiveRoom({
@@ -856,13 +1051,14 @@ const LiveRoomList: React.FC = () => {
             bili_upload_clips_only: values.bili_upload_clips_only ? 1 : 0,
             bili_upower_enabled: values.bili_upower_enabled ? 1 : 0,
           });
+          message.success('直播间配置已保存');
           fetchData();
           return true;
         }}
       >
         <RoomFormFields />
-      </ModalForm>
-    </>
+      </DrawerForm>
+    </div>
   );
 };
 

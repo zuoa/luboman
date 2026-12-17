@@ -9,8 +9,6 @@ import { getStatus } from '@/services/luboman/Auth';
 import logoUrl from '@/assets/logo.svg';
 
 // 全局初始化数据配置，用于 Layout 用户信息和权限初始化
-// authEnabled/loggedIn 来自后端鉴权状态；查询失败（含未登录 401）静默降级，
-// 后续业务请求若 401 会由统一错误层跳转登录页
 export async function getInitialState(): Promise<{
   name: string;
   authEnabled?: boolean;
@@ -31,22 +29,23 @@ export async function getInitialState(): Promise<{
 export const layout = () => {
   return {
     logo: logoUrl,
+    siderWidth: 232,
+    layout: 'side',
+    fixSiderbar: true,
     menu: {
       locale: false,
+      defaultOpenAll: true,
     },
     // 顶栏右侧：退出登录（仅启用访问密码时渲染）
     actionsRender: () => [createElement(LogoutButton)],
-    // 侧边菜单底部系统状态（app.ts 不能用 JSX，见 rootContainer 注释）
+    // 侧边菜单底部硬件遥测坞
     menuFooterRender: (props: any) =>
       createElement(SystemStatus, { collapsed: props?.collapsed }),
   };
 };
 
 /**
- * 主题保险层：包一层 antd ConfigProvider，显式 darkAlgorithm + cssVar/hashed。
- * 注意：app.ts 会被 umi 的 es-module-lexer 扫描导出，该 lexer 不解析 JSX，
- * 故此处用 createElement 而非 JSX。与 .umirc.ts 的 antd.theme 共用同一 themeTokens，不冲突。
- * cssVar 若生效则 var(--ant-*) 可用；页面 LESS 不依赖它，统一用 global.less 的 --lb-*。
+ * 主题保险层：显式 darkAlgorithm + cssVar/hashed，与 .umirc.ts 共用单一 themeTokens。
  */
 export function rootContainer(container: ReactNode) {
   return createElement(
@@ -65,16 +64,12 @@ export function rootContainer(container: ReactNode) {
 
 /**
  * 统一请求层
- * - responseInterceptors：仅当响应体含 `success` 键（后端统一包装）时解包出 data；
- *   业务失败（success===false）抛错，交由 errorHandler 统一处理。
- *   `/ping`（纯文本）/`/bili/archive/pre`（B站原始响应，无 success 键）不会被误解包。
- * - errorHandler：网络/业务错误统一弹一条 toast。
  */
 export const request: RequestConfig = {
   timeout: 15000,
   responseInterceptors: [
     (response) => {
-      const body = response.data;
+      const body = response.data as any;
       if (body && typeof body === 'object' && 'success' in body) {
         if (body.success) {
           response.data = body.data;
@@ -90,11 +85,9 @@ export const request: RequestConfig = {
   ],
   errorConfig: {
     errorHandler(error: any, opts: any) {
-      // 允许单个请求通过 { skipErrorHandler: true } 关闭统一 toast（自行降级处理）
       if (opts?.skipErrorHandler) {
         throw error;
       }
-      // 401（未登录/会话过期）：跳转登录页，不弹 toast
       if (error?.response?.status === 401) {
         if (!window.location.pathname.startsWith('/login')) {
           window.location.href = '/login';

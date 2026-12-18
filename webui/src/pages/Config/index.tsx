@@ -36,7 +36,7 @@ const INITIAL_CONFIG_VALUES: Record<string, any> = {
   notify_platform: 'bark',
   notify_token: '',
   segment_duration: '01:00:00',
-  segment_file_size: 1024,
+  segment_file_size: undefined,
   filtering_threshold_file_size: 10,
   local_video_file_remain_days: 3,
   record_file_stale_timeout_seconds: 3600,
@@ -94,7 +94,9 @@ function normalizeLoadedConfig(data?: Record<string, any>) {
     ...(data || {}),
   };
   NUMERIC_KEYS.forEach((k) => {
-    if (merged[k] !== '' && merged[k] != null) {
+    if (merged[k] === '' || merged[k] == null) {
+      merged[k] = undefined;
+    } else {
       const n = Number(merged[k]);
       if (!Number.isNaN(n)) merged[k] = n;
     }
@@ -202,9 +204,12 @@ const ConfigPage: React.FC = () => {
   const handleSubmit = async (values: Record<string, any>) => {
     setSaving(true);
     try {
-      const payload = { ...snapshot, ...values };
+      const merged = { ...snapshot, ...values };
+      const payload = Object.fromEntries(
+        Object.entries(merged).map(([k, v]) => [k, v == null ? '' : v]),
+      );
       await setConfig(payload);
-      setSnapshot(payload);
+      setSnapshot(normalizeLoadedConfig(payload));
       setDirty(false);
       message.success('系统配置已保存');
     } catch {
@@ -498,16 +503,21 @@ const ConfigPage: React.FC = () => {
                     <Form.Item
                       name="segment_duration"
                       label="分段时长（HH:MM:SS）"
-                      extra="按固定时长切分，优先级高于按大小分段"
+                      extra="按固定时长切分，优先级高于按大小分段；留空时才回退到按文件大小切分"
                     >
                       <Input placeholder="01:00:00" />
                     </Form.Item>
                     <Form.Item
                       name="segment_file_size"
                       label="分段文件大小（MB）"
-                      extra="单段达到该体积后触发切分（100–10240）"
+                      extra="仅在分段时长留空时生效，单段达到该体积后触发切分（100–10240，留空表示不启用）"
                     >
-                      <InputNumber min={100} max={10240} style={{ width: '100%' }} />
+                      <InputNumber
+                        min={100}
+                        max={10240}
+                        placeholder="留空不按大小分段"
+                        style={{ width: '100%' }}
+                      />
                     </Form.Item>
                     <Form.Item
                       name="filtering_threshold_file_size"

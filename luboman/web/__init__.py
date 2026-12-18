@@ -103,12 +103,13 @@ def _set_config_values(config_data):
     with db.connection_context():
         with db.atomic():
             for key, value in config_data.items():
+                normalized = '' if value is None else str(value)
                 try:
                     cfg = GlobalConfig.get(GlobalConfig.key == key)
-                    cfg.value = value
+                    cfg.value = normalized
                     cfg.save()
                 except GlobalConfig.DoesNotExist:
-                    GlobalConfig.create(key=key, value=value)
+                    GlobalConfig.create(key=key, value=normalized)
 
     config.data.update(DB.load_config())
 

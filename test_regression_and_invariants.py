@@ -720,6 +720,71 @@ class DatabaseAndWorkflowInvariantTest(unittest.TestCase):
             finally:
                 restore()
 
+    def test_ffmpeg_opt_args_segment_duration_priority_and_invalid_size_fallback(self):
+        """回归分段策略：segment_duration 优先于 segment_file_size，且空/0/非法大小不会产出 -fs 0。"""
+        from luboman.config import config as global_cfg
+
+        class _DummyLive(LiveBase):
+            def check_live(self, is_check_status=False):
+                return False
+
+        live = _DummyLive("room", "https://example.com/1", "flv")
+        orig_data = dict(global_cfg.data)
+        try:
+            # 1) 时长与大小同时存在：时长优先
+            global_cfg.data = {"segment_duration": "01:00:00", "segment_file_size": "1024"}
+            args = live.ffmpeg_opt_args
+            self.assertIn("-to", args)
+            self.assertEqual(args[args.index("-to") + 1], "01:00:00")
+            self.assertNotIn("-fs", args)
+
+            # 2) 时长留空、大小有效：按大小切分
+            global_cfg.data = {"segment_duration": "", "segment_file_size": "2048"}
+            args = live.ffmpeg_opt_args
+            self.assertIn("-fs", args)
+            self.assertEqual(args[args.index("-fs") + 1], str(2048 * 1024 * 1024))
+            self.assertNotIn("-to", args)
+
+            # 3) 时长留空、大小为空/'0'/负数/非法字符串：安全回退 01:00:00
+            for bad_size in ("", "0", "-100", "abc", None):
+                global_cfg.data = {"segment_duration": "  ", "segment_file_size": bad_size}
+                args = live.ffmpeg_opt_args
+                self.assertIn("-to", args, f"bad_size={bad_size!r}")
+                self.assertEqual(args[args.index("-to") + 1], "01:00:00")
+                self.assertNotIn("-fs", args)
+
+            # 4) 房间级 ffmpeg_options 仍可覆盖
+            global_cfg.data = {"segment_duration": "01:00:00", "segment_file_size": "1024"}
+            live.room_data = {"ffmpeg_options": '{"-to": "00:30:00"}'}
+            args = live.ffmpeg_opt_args
+            self.assertEqual(args[args.index("-to") + 1], "00:30:00")
+        finally:
+            global_cfg.data = orig_data
+
+    def test_set_config_values_normalizes_none_to_empty_string(self):
+        """回归配置保存：传入 None（如前端清空 InputNumber）应存为空串且不触发 NOT NULL 错误。"""
+        from luboman.config import config as global_cfg
+
+        orig_data = dict(global_cfg.data)
+        with tempfile.TemporaryDirectory() as tmp:
+            _, restore = _swap_sqlite(tmp, [models_mod.GlobalConfig])
+            try:
+                web_mod._set_config_values({
+                    "segment_duration": "01:00:00",
+                    "segment_file_size": 1024,
+                })
+                self.assertEqual(global_cfg.get("segment_file_size"), "1024")
+
+                web_mod._set_config_values({
+                    "segment_file_size": None,
+                })
+                row = models_mod.GlobalConfig.get(models_mod.GlobalConfig.key == "segment_file_size")
+                self.assertEqual(row.value, "")
+                self.assertEqual(global_cfg.get("segment_file_size"), "")
+            finally:
+                restore()
+                global_cfg.data = orig_data
+
 
 if __name__ == "__main__":
     unittest.main()

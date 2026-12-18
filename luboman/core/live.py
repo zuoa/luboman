@@ -84,12 +84,21 @@ class LiveBase(object):
         options = self.default_ffmpeg_options.copy()
         global_options = {}
 
-        if config.get('segment_file_size'):
-            file_size = config.get('segment_file_size')
-            file_size = int(file_size) * 1024 * 1024
-            global_options['-fs'] = f"{file_size}"
+        segment_duration = str(config.get('segment_duration') or '').strip()
+        raw_file_size = config.get('segment_file_size')
+        file_size_mb = 0
+        if raw_file_size not in (None, ''):
+            try:
+                file_size_mb = int(str(raw_file_size).strip())
+            except (TypeError, ValueError):
+                file_size_mb = 0
+
+        if segment_duration:
+            global_options['-to'] = segment_duration
+        elif file_size_mb > 0:
+            global_options['-fs'] = f"{file_size_mb * 1024 * 1024}"
         else:
-            global_options['-to'] = f"{config.get('segment_duration', '01:00:00')}"
+            global_options['-to'] = '01:00:00'
         options.update(global_options)
 
         if self.room_data.get('ffmpeg_options'):
